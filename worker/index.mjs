@@ -80,8 +80,10 @@ const ask = async (env, list) => {
 
 const classify = async (env, list) => { await enrich(env, list); await ask(env, list); };
 
-// What the page reads. Evergreen shelf life is null (JSON has no Infinity). A lane I said a video isn't in is dropped.
-const NOTS = `(SELECT json_group_array(lane) FROM corrections WHERE video = v.id AND kind = 'not') nots`;
+// What the page reads. Evergreen shelf life is null (JSON has no Infinity). A lane I said a video isn't in is dropped;
+// spared: it went stale and I kept it anyway.
+const MINE = `(SELECT json_group_array(lane) FROM corrections WHERE video = v.id AND kind = 'not') nots,
+  EXISTS (SELECT 1 FROM corrections WHERE video = v.id AND kind = 'stale') spared`;
 const derive = row => {
   if (!row?.meta) return { pending: true };
   if (row.meta === '{}') return { gone: true };
@@ -92,6 +94,7 @@ const derive = row => {
   return {
     lanes: fit, keep: keepTarget(a, config, not), shelf: shelf === Infinity ? null : shelf, published: row.published,
     listen: listen(a, JSON.parse(row.meta)), unmatched: !fit.length,
+    ...(row.spared && { spared: true }),
     ...(row.sig !== SET && { pending: true }), // some questions are new since it was asked
   };
 };
@@ -146,7 +149,7 @@ const renew = async (env, now = Date.now()) => {
 // ── The fresh set: what lane chips, listen and typed intent query ────────────────────
 // Classified uploads from subscribed channels, music excluded, younger than their shelf life; newest first.
 const fresh = async env => {
-  const { results } = await env.DB.prepare(`SELECT v.*, ${NOTS} FROM videos v JOIN channels c ON c.id = v.channel
+  const { results } = await env.DB.prepare(`SELECT v.*, ${MINE} FROM videos v JOIN channels c ON c.id = v.channel
       WHERE c.subscribed AND v.sig IS NOT NULL AND v.category IS NOT 10 ORDER BY v.published DESC LIMIT 3000`).all();
   const now = Date.now();
   return results.filter(r => (now - r.published) / DAY < shelfLife(JSON.parse(r.answers))).slice(0, 1000);
@@ -180,7 +183,7 @@ const routes = {
   },
   'POST /classify': async (env, { ids: list, wait = false }, ctx) => {
     const set = JSON.stringify(list), db = env.DB;
-    const read = () => db.prepare(`SELECT v.id, v.published, v.meta, v.category, v.answers, v.sig, v.ask, ${NOTS} FROM videos v WHERE v.id ${IN}`).bind(set).all();
+    const read = () => db.prepare(`SELECT v.id, v.published, v.meta, v.category, v.answers, v.sig, v.ask, ${MINE} FROM videos v WHERE v.id ${IN}`).bind(set).all();
     await db.batch([
       db.prepare(`INSERT OR IGNORE INTO videos (id, ask) SELECT value, 2 FROM json_each(?1)`).bind(set),
       db.prepare(`UPDATE videos SET ask = 2 WHERE id ${IN} AND sig IS NOT ?2 AND meta IS NOT '{}' AND category IS NOT 10`).bind(set, SET),

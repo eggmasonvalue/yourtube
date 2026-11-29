@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YourTube
 // @namespace    yourtube
-// @version      0.4.2
+// @version      0.4.3
 // @description  Text-first YouTube: subscriptions sorted into lanes, Keep, typed intent, and Gemini "Ask" per video.
 // @author       eggmasonvalue
 // @license      MIT
@@ -541,7 +541,11 @@
       store();
     };
     const removeAll = async (list, ids) => { await edit(list, ids, false); ids.forEach(id => mark(id, null)); };
-    const laneOf = id => Object.entries(lists ?? {}).find(([t, p]) => p === id && lanes().includes(t))?.[0];
+    // A lane's playlist may have been created elsewhere (a migration, another device): an id I've never seen refreshes the cache.
+    const laneOf = async id => {
+      if (!Object.values(lists ?? {}).includes(id)) await saveMenu('jNQXAC9IVRw'); // any video works for listing playlists
+      return Object.entries(lists).find(([t, p]) => p === id && lanes().includes(t))?.[0];
+    };
     return { button, record, removeAll, laneOf, WL };
   })();
 
@@ -689,14 +693,13 @@
       'Length': (a, b) => a.secs - b.secs,
     };
     const s = { listen: false, shelf: null, sort: 'Soonest stale', menu: false };
-    const spared = new Set(JSON.parse(localStorage.getItem('yourtube.spared') ?? '[]')); // stale, but I kept them
     let root, id, lane, plain, items = [], loading = false; // items: { v, d, pos, secs }; plain: Watch Later, YouTube's order, untouched by the machine
     const save = () => localStorage.setItem(`yourtube.lane.${id}`, JSON.stringify(items));
 
     const render = () => {
       if (!root?.isConnected) return;
       const shown = plain ? items : items.filter(x => (!s.listen || x.d?.listen) && (!s.shelf || SHELVES[s.shelf](x.d?.shelf))).sort(SORTS[s.sort]);
-      const stale = plain ? [] : items.filter(x => left(x) < 0 && !spared.has(x.v.id));
+      const stale = plain ? [] : items.filter(x => left(x) < 0 && !x.d.spared); // spared: stale, but I kept it
       root.replaceChildren(...[
         h('div', { class: 'yt-plh' }, h('div', { class: 'yt-plh-title' }, lane),
           h('div', { class: 'yt-meta' }, `${items.length} videos · ${plain ? 'Private' : `${items.filter(x => !(x.v.progress >= 95)).length} to watch`}`)),
@@ -718,8 +721,8 @@
       const keepIds = new Set();
       const go = h('button', { class: 'yt-primary', onclick: async () => {
         wrap.remove();
-        for (const v of keepIds) { spared.add(v); worker('/correct', { id: v, kind: 'stale', lane }).catch(() => {}); }
-        localStorage.setItem('yourtube.spared', JSON.stringify([...spared]));
+        for (const x of stale) if (keepIds.has(x.v.id)) { x.d.spared = true; worker('/correct', { id: x.v.id, kind: 'stale', lane }).catch(() => {}); }
+        save();
         const gone = stale.map(x => x.v.id).filter(v => !keepIds.has(v));
         try { if (gone.length) await keep.removeAll(lane, gone), toast(`Removed ${gone.length} from ${lane}`); }
         catch (e) { toast(`Couldn't remove: ${e.message}`); }
@@ -1029,12 +1032,13 @@
 
   // Our own pages replace YouTube's list where we have one (if this device has the Worker's token):
   // Subscriptions, Watch Later, and lane playlists.
-  const route = () => {
+  const route = async () => {
     subs.unmount();
     backlog.unmount();
     if (!TOKEN) return;
-    const list = location.pathname === '/playlist' && new URLSearchParams(location.search).get('list');
-    const lane = list && keep.laneOf(list);
+    const at = location.href, list = location.pathname === '/playlist' && new URLSearchParams(location.search).get('list');
+    const lane = list && list !== 'WL' && await keep.laneOf(list).catch(() => null);
+    if (location.href !== at) return; // navigated on meanwhile; that navigation routes itself
     if (location.pathname === '/feed/subscriptions') subs.mount();
     else if (lane || list === 'WL') backlog.mount(list, lane || keep.WL);
   };
