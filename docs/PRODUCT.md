@@ -166,7 +166,7 @@ YouTube's Terms forbid automated access without permission; the official Data AP
 
 - **Reads for classification** go through the Data API with an API key, not the session.
 - **Single writes I trigger** (Keep, Change, Remove) use the page's own save action, the same thing YouTube's Save button does. A lane's playlist is created (private, named after the lane) the first time I Keep something into it.
-- **Bulk writes** (migrations) use the official API with OAuth, throttled (~200 inserts/day at 50 units each). The API can't read or change Watch Later, so removals from it go through the session (pace decided at migration). No OAuth client exists yet; it's created when migration starts.
+- **Bulk writes** (migrations) go through the session too: one `edit_playlist` call takes many videos, and the Data API quota (~200 inserts/day with OAuth) doesn't apply. Paced gently, since whether YouTube throttles bursts is untested. No OAuth client.
 
 ## Surface
 

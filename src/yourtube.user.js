@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YourTube
 // @namespace    yourtube
-// @version      0.4.0
+// @version      0.4.1
 // @description  Text-first YouTube: subscriptions sorted into lanes, Keep, typed intent, and Gemini "Ask" per video.
 // @author       eggmasonvalue
 // @license      MIT
@@ -462,12 +462,13 @@
       return opts.filter(o => o.containsSelectedVideos === 'ALL').map(o => text(o.title));
     };
     const edit = async (list, ids, add) => {
-      if (!lists) await saveMenu(ids[0]);
-      if (!lists[list]) {
+      if (list !== WL && !lists) await saveMenu(ids[0]);
+      const playlistId = list === WL ? 'WL' : lists[list];
+      if (!playlistId) {
         if (add) remember({ ...lists, [list]: (await innertube('playlist/create', { title: list, privacyStatus: 'PRIVATE', videoIds: ids })).playlistId });
         return;
       }
-      const r = await innertube('browse/edit_playlist', { playlistId: lists[list], actions: ids.map(id => add
+      const r = await innertube('browse/edit_playlist', { playlistId, actions: ids.map(id => add
         ? { action: 'ACTION_ADD_VIDEO', addedVideoId: id } : { action: 'ACTION_REMOVE_VIDEO_BY_VIDEO_ID', removedVideoId: id }) });
       if (r.status !== 'STATUS_SUCCEEDED') throw new Error(r.status ?? 'not saved');
     };
@@ -491,7 +492,7 @@
         if (from) await edit(from, [v.id], false);
         if (to) await edit(to, [v.id], true);
       } catch (e) { mark(v.id, from); return toast(`Couldn't save: ${e.message}`); }
-      if (to && to !== WL && to !== d?.keep) worker('/correct', { id: v.id, kind: 'change', lane: d?.keep ?? null, chose: to }).catch(() => {});
+      if (d && to && to !== WL && to !== d.keep) worker('/correct', { id: v.id, kind: 'change', lane: d?.keep ?? null, chose: to }).catch(() => {});
       toast(to ? `Saved to ${to}` : `Removed from ${from}`, to && ['Change', () => picker(v, d)]);
     };
     const not = (v, d, cur) => {
@@ -524,7 +525,7 @@
         class: `yt-keep${kept[v.id] ? ' on' : ''}`, 'data-id': v.id, 'aria-label': 'Keep',
         onclick: async () => {
           b.disabled = true;
-          const k = known?.(), d = k?.lanes && !k.pending ? k : await machine(v.id);
+          const k = known?.(), d = k === null || (k?.lanes && !k.pending) ? k : await machine(v.id); // null: never classify (Watch Later)
           b.disabled = false;
           if (kept[v.id] || !d?.keep) picker(v, d);
           else move(v, d, null, d.keep);
@@ -541,7 +542,7 @@
     };
     const removeAll = async (list, ids) => { await edit(list, ids, false); ids.forEach(id => mark(id, null)); };
     const laneOf = id => Object.entries(lists ?? {}).find(([t, p]) => p === id && lanes().includes(t))?.[0];
-    return { button, record, removeAll, laneOf };
+    return { button, record, removeAll, laneOf, WL };
   })();
 
   // ── Subscriptions: our own list ─────────────────────────────────────────────
@@ -689,17 +690,17 @@
     };
     const s = { listen: false, shelf: null, sort: 'Soonest stale', menu: false };
     const spared = new Set(JSON.parse(localStorage.getItem('yourtube.spared') ?? '[]')); // stale, but I kept them
-    let root, id, lane, items = [], loading = false; // items: { v, d, pos, secs }
+    let root, id, lane, plain, items = [], loading = false; // items: { v, d, pos, secs }; plain: Watch Later, YouTube's order, untouched by the machine
     const save = () => localStorage.setItem(`yourtube.lane.${id}`, JSON.stringify(items));
 
     const render = () => {
       if (!root?.isConnected) return;
-      const shown = items.filter(x => (!s.listen || x.d?.listen) && (!s.shelf || SHELVES[s.shelf](x.d?.shelf))).sort(SORTS[s.sort]);
-      const stale = items.filter(x => left(x) < 0 && !spared.has(x.v.id));
+      const shown = plain ? items : items.filter(x => (!s.listen || x.d?.listen) && (!s.shelf || SHELVES[s.shelf](x.d?.shelf))).sort(SORTS[s.sort]);
+      const stale = plain ? [] : items.filter(x => left(x) < 0 && !spared.has(x.v.id));
       root.replaceChildren(...[
         h('div', { class: 'yt-plh' }, h('div', { class: 'yt-plh-title' }, lane),
-          h('div', { class: 'yt-meta' }, `${items.length} videos · ${items.filter(x => !(x.v.progress >= 95)).length} to watch`)),
-        h('div', { class: 'yt-chips yt-lanes' },
+          h('div', { class: 'yt-meta' }, `${items.length} videos · ${plain ? 'Private' : `${items.filter(x => !(x.v.progress >= 95)).length} to watch`}`)),
+        !plain && h('div', { class: 'yt-chips yt-lanes' },
           h('button', { class: `yt-chip${s.listen ? ' on' : ''}`, onclick: () => set({ listen: !s.listen }) }, icon(ICONS.listen), 'Listen'),
           ...Object.keys(SHELVES).map(k => h('button', { class: `yt-chip${s.shelf === k ? ' on' : ''}`, onclick: () => set({ shelf: s.shelf === k ? null : k }) }, k)),
           h('button', { class: 'yt-chip', onclick: () => set({ menu: !s.menu }) }, icon(ICONS.sort), s.sort)),
@@ -707,7 +708,7 @@
           h('button', { class: `yt-opt${k === s.sort ? ' on' : ''}`, onclick: () => set({ sort: k, menu: false }) }, icon(k === s.sort ? ICONS.check : ''), k))),
         stale.length > 0 && h('div', { class: 'yt-banner' },
           h('span', {}, `${stale.length} video${stale.length > 1 ? 's have' : ' has'} gone stale`), h('button', { onclick: () => review(stale) }, 'Review')),
-        h('div', {}, ...shown.map(x => row(x.v, keep.button(x.v, () => x.d)))),
+        h('div', {}, ...shown.map(x => row(x.v, keep.button(x.v, () => plain ? null : x.d)))),
         !shown.length && h('div', { class: 'yt-note yt-more' }, loading ? 'Loading…' : items.length ? 'Nothing matches.' : 'Nothing kept here yet.')].filter(Boolean));
     };
     const set = patch => { Object.assign(s, patch); render(); };
@@ -737,16 +738,18 @@
     };
 
     const load = async () => {
-      const at = id, vs = [];
+      const at = id, vs = [], first = !items.length; // first visit: stream rows in as pages arrive
+      const entries = (info = {}) => vs.map((v, pos) => ({ v, d: info[v.id], pos, secs: isDuration(v.length) ? seconds(v.length) : 0 }));
       loading = true;
       try {
         for (let r = await innertube('browse', { browseId: `VL${at}` }), k; ; r = await innertube('browse', { continuation: k })) {
           vs.push(...findAll(r, o => o.playlistVideoRenderer).map(o => toItem('YTM-PLAYLIST-VIDEO-RENDERER', o.playlistVideoRenderer)).filter(Boolean));
+          if (first && at === id) { items = entries(); render(); }
           if (!(k = nextToken(r))) break;
         }
-        const info = await worker('/classify', { ids: vs.map(v => v.id) }).catch(() => ({}));
+        const info = plain ? {} : await worker('/classify', { ids: vs.map(v => v.id) }).catch(() => ({}));
         if (at !== id) return;
-        items = vs.map((v, pos) => ({ v, d: info[v.id], pos, secs: isDuration(v.length) ? seconds(v.length) : 0 }));
+        items = entries(info);
         keep.record(vs.map(v => v.id), lane);
         save();
       } catch (e) { toast(`Couldn't load ${lane}: ${e.message}`); }
@@ -763,7 +766,7 @@
 
     const mount = (list, title) => {
       if (id !== list) {
-        [id, lane] = [list, title];
+        [id, lane, plain] = [list, title, list === 'WL'];
         Object.assign(s, { listen: false, shelf: null, menu: false });
         items = JSON.parse(localStorage.getItem(`yourtube.lane.${id}`) ?? '[]');
       }
@@ -1025,7 +1028,7 @@
   installable();
 
   // Our own pages replace YouTube's list where we have one (if this device has the Worker's token):
-  // Subscriptions, and lane playlists.
+  // Subscriptions, Watch Later, and lane playlists.
   const route = () => {
     subs.unmount();
     backlog.unmount();
@@ -1033,7 +1036,7 @@
     const list = location.pathname === '/playlist' && new URLSearchParams(location.search).get('list');
     const lane = list && keep.laneOf(list);
     if (location.pathname === '/feed/subscriptions') subs.mount();
-    else if (lane) backlog.mount(list, lane);
+    else if (lane || list === 'WL') backlog.mount(list, lane || keep.WL);
   };
   navigation.addEventListener('navigatesuccess', route);
   cleanups.push(() => { navigation.removeEventListener('navigatesuccess', route); subs.unmount(); backlog.unmount(); });
