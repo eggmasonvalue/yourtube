@@ -98,12 +98,11 @@ export const lanes = (a, config) => Object.entries(laneScores(a, config)).filter
 
 // Keep: the lane with the strongest topic; null when no lane fits (the page asks me to pick).
 // Shelf life never routes: it only orders the backlog and drives the stale review.
-export const keepTarget = (a, config) => {
-  const [best, p] = Object.entries(laneScores(a, config)).sort((x, y) => y[1] - x[1])[0] ?? [];
+export const keepTarget = (a, config, not = []) => {
+  const [best, p] = Object.entries(laneScores(a, config)).filter(([l]) => !not.includes(l)).sort((x, y) => y[1] - x[1])[0] ?? [];
   return p >= FIRES ? best : null;
 };
 
-export const unmatched = (a, config) => lanes(a, config).length === 0;
 
 // ── Input: what the model sees (text only) ─────────────────────────────────────
 // From Data API resources. The reviewed cases were asked with exactly this; changing it changes the answers.

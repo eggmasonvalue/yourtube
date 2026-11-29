@@ -1,12 +1,14 @@
 // YourTube Worker: classifies my subscriptions' uploads as they're published, and serves the results to the userscript.
 //   YouTube push (WebSub)  GET/POST /hub: a subscribed channel uploads → enrich from the Data API → ask the decision model
 //   PUT  /channels {ids}   the subscription list, sent by the userscript
-//   POST /classify {ids}   → { id: derived outputs }; ids never seen (Keep, a migration) are classified on the spot
-//   POST /intent {text}    → ids of subscription uploads that haven't gone stale and fit a typed intent, newest first
+//   POST /classify {ids, wait?} → { id: derived outputs }; ids never seen are classified on the spot (wait: before replying)
+//   POST /feed             → { lanes, videos }: subscription uploads that haven't gone stale, newest first
+//   POST /intent {text}    → ids of those that fit a typed intent, newest first
+//   POST /correct {id, kind, lane, chose}  → records a correction from normal use
 //   cron, every 10 min     renew push subscriptions; retry videos the model couldn't answer
 // Answers are cached per video; lanes, shelf life and listen are derived on every read, so a logic change applies at once.
 import { providers } from './decide.mjs';
-import { questions, sig, fromApi, about, seconds, state, lanes, keepTarget, shelfLife, listen, unmatched } from './classify.mjs';
+import { questions, sig, fromApi, about, seconds, state, lanes, keepTarget, shelfLife, listen } from './classify.mjs';
 import * as config from '../personal/topics.mjs'; // the owner's topics and lanes: private, bring your own
 
 const HOUR = 36e5, DAY = 24 * HOUR;
@@ -78,17 +80,18 @@ const ask = async (env, list) => {
 
 const classify = async (env, list) => { await enrich(env, list); await ask(env, list); };
 
-// What the page reads. Evergreen shelf life is null (JSON has no Infinity).
+// What the page reads. Evergreen shelf life is null (JSON has no Infinity). A lane I said a video isn't in is dropped.
+const NOTS = `(SELECT json_group_array(lane) FROM corrections WHERE video = v.id AND kind = 'not') nots`;
 const derive = row => {
   if (!row?.meta) return { pending: true };
   if (row.meta === '{}') return { gone: true };
   if (row.category === 10) return { music: true };
   const a = JSON.parse(row.answers);
   if (!Object.keys(a).length) return row.ask ? { pending: true } : {}; // a short upload nobody asked about
-  const shelf = shelfLife(a);
+  const shelf = shelfLife(a), not = JSON.parse(row.nots ?? '[]'), fit = lanes(a, config).filter(l => !not.includes(l));
   return {
-    lanes: lanes(a, config), keep: keepTarget(a, config), shelf: shelf === Infinity ? null : shelf,
-    listen: listen(a, JSON.parse(row.meta)), unmatched: unmatched(a, config),
+    lanes: fit, keep: keepTarget(a, config, not), shelf: shelf === Infinity ? null : shelf, published: row.published,
+    listen: listen(a, JSON.parse(row.meta)), unmatched: !fit.length,
     ...(row.sig !== SET && { pending: true }), // some questions are new since it was asked
   };
 };
@@ -140,36 +143,55 @@ const renew = async (env, now = Date.now()) => {
   await env.DB.prepare(`UPDATE channels SET lease = ?2 WHERE lease < ?2 AND id ${IN}`).bind(JSON.stringify(results.map(c => c.id)), park).run();
 };
 
-// ── Typed intent ───────────────────────────────────────────────────────────────
-// One request: the intent is the input, each candidate video one yes/no question (the API takes up to 1,000).
-// Candidates: classified uploads from subscribed channels, music excluded, younger than their shelf life.
-const intent = async (env, { text }) => {
-  const { results } = await env.DB.prepare(`SELECT v.id, v.published, v.meta, v.answers FROM videos v JOIN channels c ON c.id = v.channel
+// ── The fresh set: what lane chips, listen and typed intent query ────────────────────
+// Classified uploads from subscribed channels, music excluded, younger than their shelf life; newest first.
+const fresh = async env => {
+  const { results } = await env.DB.prepare(`SELECT v.*, ${NOTS} FROM videos v JOIN channels c ON c.id = v.channel
       WHERE c.subscribed AND v.sig IS NOT NULL AND v.category IS NOT 10 ORDER BY v.published DESC LIMIT 3000`).all();
   const now = Date.now();
-  const fresh = results.filter(r => (now - r.published) / DAY < shelfLife(JSON.parse(r.answers))).slice(0, 1000);
-  if (!fresh.length) return [];
-  const qs = Object.fromEntries(fresh.map(r => {
+  return results.filter(r => (now - r.published) / DAY < shelfLife(JSON.parse(r.answers))).slice(0, 1000);
+};
+
+// Typed intent, in one request: the intent is the input, each fresh video one yes/no question (the API takes up to 1,000).
+const intent = async (env, { text }) => {
+  const list = await fresh(env);
+  if (!list.length) return [];
+  const qs = Object.fromEntries(list.map(r => {
     const { video } = JSON.parse(r.meta);
     return [r.id, { ask: `Does this video fit what I want? "${video.title}" by ${video.channelName}${video.duration ? `, ${video.duration}` : ''}.` }];
   }));
   const { answers } = await providers.gemini({ key: env.GEMINI_KEY, retries: 0 })(`What I want to watch: ${text}`, qs);
-  return fresh.filter(r => answers[r.id] >= 0.5).map(r => r.id); // newest first, as selected
+  return list.filter(r => answers[r.id] >= 0.5).map(r => r.id);
 };
 
 // ── Routes ─────────────────────────────────────────────────────────────────────
 const routes = {
+  'POST /feed': async env => ({
+    lanes: Object.keys(config.lanes),
+    videos: (await fresh(env)).map(r => {
+      const { video, minutes } = JSON.parse(r.meta);
+      return { id: r.id, title: video.title, channel: video.channelName, channelId: r.channel, minutes, published: r.published, ...derive(r) };
+    }),
+  }),
   'POST /intent': intent,
-  'POST /classify': async (env, { ids: list }, ctx) => {
+  'POST /correct': async (env, { id, kind, lane = null, chose = null }) => {
+    await env.DB.prepare('INSERT INTO corrections (video, at, kind, lane, chose) VALUES (?, ?, ?, ?, ?)').bind(id, Date.now(), kind, lane, chose).run();
+    return { ok: true };
+  },
+  'POST /classify': async (env, { ids: list, wait = false }, ctx) => {
     const set = JSON.stringify(list), db = env.DB;
-    const [, , { results }] = await db.batch([
+    const read = () => db.prepare(`SELECT v.id, v.published, v.meta, v.category, v.answers, v.sig, v.ask, ${NOTS} FROM videos v WHERE v.id ${IN}`).bind(set).all();
+    await db.batch([
       db.prepare(`INSERT OR IGNORE INTO videos (id, ask) SELECT value, 2 FROM json_each(?1)`).bind(set),
       db.prepare(`UPDATE videos SET ask = 2 WHERE id ${IN} AND sig IS NOT ?2 AND meta IS NOT '{}' AND category IS NOT 10`).bind(set, SET),
-      db.prepare(`SELECT id, meta, category, answers, sig, ask FROM videos WHERE id ${IN}`).bind(set),
     ]);
+    let { results } = await read();
+    const todo = results.filter(r => r.ask).map(r => r.id).slice(0, 20); // the rest wait for the cron
+    if (todo.length) {
+      const job = classify(env, todo);
+      if (wait) { await job; ({ results } = await read()); } else ctx.waitUntil(job); // wait: Keep needs the lane now
+    }
     const rows = Object.fromEntries(results.map(r => [r.id, r]));
-    const todo = list.filter(id => rows[id]?.ask).slice(0, 20); // the rest wait for the cron
-    if (todo.length) ctx.waitUntil(classify(env, todo));
     return Object.fromEntries(list.map(id => [id, derive(rows[id])]));
   },
   'PUT /channels': async (env, { ids: list }) => {
@@ -198,7 +220,9 @@ export default {
     if (req.method === 'OPTIONS') return new Response(null, { headers: CORS });
     if (req.headers.get('authorization') !== `Bearer ${env.TOKEN}`) return reply({ error: 'unauthorized' }, 401);
     const route = routes[`${req.method} ${url.pathname}`];
-    return route ? reply(await route(env, await req.json(), ctx)) : reply({ error: 'not found' }, 404);
+    if (!route) return reply({ error: 'not found' }, 404);
+    try { return reply(await route(env, await req.json(), ctx)); }
+    catch (e) { console.log(url.pathname, e.message); return reply({ error: e.message }, 500); } // readable by the page (CORS)
   },
   async scheduled(_, env) {
     await renew(env);

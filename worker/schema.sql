@@ -20,3 +20,14 @@ CREATE TABLE IF NOT EXISTS videos (
   ask INTEGER                      -- to ask: 2 = requested by the page, 1 = new upload; null = nothing to ask
 );
 CREATE INDEX IF NOT EXISTS videos_ask ON videos (ask DESC, published DESC) WHERE ask;
+CREATE INDEX IF NOT EXISTS videos_published ON videos (published DESC) WHERE sig IS NOT NULL;
+
+-- Corrections from normal use: the case and what I chose. An LLM session reads them when they pile up.
+CREATE TABLE IF NOT EXISTS corrections (
+  video TEXT NOT NULL,
+  at INTEGER NOT NULL,             -- epoch ms
+  kind TEXT NOT NULL CHECK (kind IN ('change', 'not', 'stale')), -- moved from lane to chose; not this lane; kept past its shelf life
+  lane TEXT,                       -- the machine's lane (null if it had none)
+  chose TEXT                       -- my lane, for 'change'
+);
+CREATE INDEX IF NOT EXISTS corrections_video ON corrections (video);

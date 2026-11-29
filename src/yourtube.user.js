@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         YourTube
 // @namespace    yourtube
-// @version      0.3.13
-// @description  Text-first YouTube feed with on-demand Gemini "Ask" per video.
+// @version      0.4.0
+// @description  Text-first YouTube: subscriptions sorted into lanes, Keep, typed intent, and Gemini "Ask" per video.
 // @author       eggmasonvalue
 // @license      MIT
 // @homepageURL  https://github.com/eggmasonvalue/yourtube
@@ -45,6 +45,14 @@
     close: 'M19 6.41L17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z',
     play: 'M8 5.14v13.72a1 1 0 001.5.86l11-6.86a1 1 0 000-1.72l-11-6.86A1 1 0 008 5.14z',
     more: 'M12 8a2 2 0 100-4 2 2 0 000 4zm0 2a2 2 0 100 4 2 2 0 000-4zm0 6a2 2 0 100 4 2 2 0 000-4z',
+    bookmark: 'M17 3H7c-1.1 0-2 .9-2 2v16l7-3 7 3V5c0-1.1-.9-2-2-2zm0 15l-5-2.18L7 18V5h10v13z',
+    bookmarked: 'M17 3H7c-1.1 0-2 .9-2 2v16l7-3 7 3V5c0-1.1-.9-2-2-2z',
+    listen: 'M12 3a9 9 0 00-9 9v7c0 1.1.9 2 2 2h4v-8H5v-1a7 7 0 0114 0v1h-4v8h4c1.1 0 2-.9 2-2v-7a9 9 0 00-9-9z',
+    check: 'M9 16.17L4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41z',
+    later: 'M12 2a10 10 0 100 20 10 10 0 000-20zm0 18a8 8 0 110-16 8 8 0 010 16zm.5-13H11v6l5.25 3.15.75-1.23-4.5-2.67z',
+    lane: 'M3 13h2v-2H3v2zm0 4h2v-2H3v2zm0-8h2V7H3v2zm4 4h14v-2H7v2zm0 4h14v-2H7v2zM7 7v2h14V7H7z',
+    not: 'M12 2a10 10 0 100 20 10 10 0 000-20zM4 12a8 8 0 0112.9-6.31L5.69 16.9A7.9 7.9 0 014 12zm8 8a7.9 7.9 0 01-4.9-1.69L18.31 7.1A8 8 0 0112 20z',
+    sort: 'M3 18h6v-2H3v2zM3 6v2h18V6H3zm0 7h12v-2H3v2z',
   };
 
   // ── YouTube data helpers ────────────────────────────────────────────────────
@@ -88,6 +96,58 @@
     });
     if (!res.ok) throw new Error(`${endpoint}: HTTP ${res.status}`);
     return res.json();
+  };
+  const nextToken = r => findAll(r, o => o.continuationCommand?.token)[0]?.continuationCommand.token
+    ?? findAll(r, o => o.nextContinuationData)[0]?.nextContinuationData.continuation;
+
+  // The Worker: classification, the fresh set, typed intent, corrections. Its token is set once on the device
+  // (localStorage 'yourtube.token'), never in this public script; without it, the script works as before.
+  const WORKER = 'https://yourtube.eggmasonvalue.workers.dev';
+  const TOKEN = localStorage.getItem('yourtube.token');
+  const worker = async (path, body = {}, method = 'POST') => {
+    const res = await fetch(WORKER + path, { method, headers: { authorization: `Bearer ${TOKEN}` }, body: JSON.stringify(body) });
+    const json = await res.json();
+    if (!res.ok) throw new Error(json.error ?? `HTTP ${res.status}`);
+    return json;
+  };
+
+  // The Worker classifies uploads from the channels I subscribe to; it learns them from here, at most daily.
+  const syncChannels = async () => {
+    if (Date.now() - (+localStorage.getItem('yourtube.synced') || 0) < 864e5) return;
+    const ids = new Set();
+    for (let r = await innertube('browse', { browseId: 'FEchannels' }), k; ; r = await innertube('browse', { continuation: k })) {
+      for (const c of findAll(r, o => o.channelListItemRenderer)) ids.add(c.channelListItemRenderer.channelId);
+      if (!(k = nextToken(r))) break;
+    }
+    if (ids.size) await worker('/channels', { ids: [...ids] }, 'PUT');
+    localStorage.setItem('yourtube.synced', Date.now());
+  };
+
+  // One toast at a time, above the bottom bar; action is [label, fn].
+  const toast = (() => {
+    let el, timer;
+    return (msg, action) => {
+      el?.remove();
+      clearTimeout(timer);
+      el = h('div', { class: 'yt-toast' }, h('span', {}, msg),
+        action && h('button', { onclick: () => { el.remove(); action[1](); } }, action[0]));
+      document.body.append(el);
+      timer = setTimeout(() => el.remove(), 5000);
+    };
+  })();
+
+  // A bottom sheet sized to its content; tapping outside closes it.
+  const sheet = (...kids) => {
+    const wrap = h('div', { class: 'yt-sheet-wrap', onclick: e => e.target === wrap && wrap.remove() },
+      h('div', { class: 'yt-sheet yt-picker' }, h('div', { class: 'yt-handle' }), ...kids));
+    document.body.append(wrap);
+    return wrap;
+  };
+  const ago = ms => {
+    const m = (Date.now() - ms) / 6e4;
+    for (const [n, unit] of [[525600, 'year'], [43200, 'month'], [10080, 'week'], [1440, 'day'], [60, 'hour'], [1, 'minute']])
+      if (m >= n) { const k = Math.floor(m / n); return `${k} ${unit}${k > 1 ? 's' : ''} ago`; }
+    return 'just now';
   };
 
   // ── Feed cards → text rows ──────────────────────────────────────────────────
@@ -178,11 +238,12 @@
     return p ? (p.percentDurationWatched ?? p.startPercent) : 0;
   };
 
-  const toItem = el => {
-    const v = adapters[el.tagName]?.(el.data);
+  // Any card's data → a row item. el (the card on the page, if any) is only a fallback for the channel link.
+  const toItem = (tag, d, el) => {
+    const v = adapters[tag]?.(d);
     if (!v?.id || !v.title) return null;
     const rawChannelUrl = v.channelUrl
-      ?? el.querySelector('a[href^="/@"], a[href^="/channel/"], a[href^="/c/"], a[href^="/user/"]')?.getAttribute('href')
+      ?? el?.querySelector('a[href^="/@"], a[href^="/channel/"], a[href^="/c/"], a[href^="/user/"]')?.getAttribute('href')
       ?? null;
     return {
       ...v,
@@ -190,12 +251,13 @@
       channelUrl: channelVideosUrl(rawChannelUrl),
       url: v.url || `/watch?v=${v.id}`,
       meta: [v.length, ...(v.rest ?? [])].filter(Boolean),
-      progress: progressOf(el.data),
+      progress: progressOf(d),
     };
   };
 
   // Watch progress is drawn as a red bar on the row's bottom divider (CSS var --p); finished videos are dimmed.
-  const row = (el, v) => h('div', {
+  // actions: the trailing buttons (⋮ on YouTube's pages, the bookmark on ours).
+  const row = (v, ...actions) => h('div', {
     class: ['yt-row', v.progress >= 95 && 'yt-done', v.playlist && 'yt-playlist'].filter(Boolean).join(' '),
     'data-id': v.id,
     style: v.progress > 0 && `--p:${Math.round(v.progress)}%`,
@@ -205,12 +267,10 @@
         ? h('a', { class: 'yt-channel', href: v.channelUrl, onclick: e => e.stopPropagation() }, v.channel)
         : h('span', { class: 'yt-channel' }, v.channel)),
       h('div', { class: 'yt-title' }, v.title),
-      v.meta.length > 0 && h('div', { class: 'yt-meta' }, ...v.meta.map(m => h('span', {}, m)))),
+      v.meta.length > 0 && h('div', { class: 'yt-meta' }, ...v.meta.map(m => h('span', {}, m)),
+        v.sorting && h('span', { class: 'yt-sorting' }, 'sorting…'))),
     !v.playlist && h('button', { class: 'yt-ask', 'aria-label': 'Ask Gemini', onclick: () => ask.open(v) }, icon(ICONS.spark, 'yt-gemini')),
-    !v.noMenu && h('button', {
-      class: 'yt-more', 'aria-label': 'More actions',
-      onclick: () => el.querySelector('button[aria-label*="ction"], button[aria-label*="More"]')?.click(),
-    }, icon(ICONS.more)));
+    ...actions);
 
   // Cards render hidden (see CSS) until they become a row; non-video cards are marked native and shown as-is.
   // Each card is processed once per data object, so rescans (every mutation/scroll frame) cost ~nothing.
@@ -219,10 +279,13 @@
     const last = seen.get(el);
     if (last?.data === el.data && (last.row ? last.row.parentNode === el : el.classList.contains('yt-native'))) return;
     last?.row?.remove();
-    const v = toItem(el);
+    const v = toItem(el.tagName, el.data, el);
     el.classList.toggle('yt-native', !v);
     el.classList.toggle('yt-x', !!v);
-    const r = v && el.appendChild(row(el, v));
+    const r = v && el.appendChild(row(v, !v.noMenu && h('button', {
+      class: 'yt-more', 'aria-label': 'More actions',
+      onclick: () => el.querySelector('button[aria-label*="ction"], button[aria-label*="More"]')?.click(),
+    }, icon(ICONS.more))));
     seen.set(el, { data: el.data, row: r });
   };
 
@@ -382,6 +445,338 @@
     return { open, close };
   })();
 
+  // ── Keep: the bookmark, its toast and the lane picker ───────────────────────
+  // Writes are the Save menu's own calls; a lane's playlist is created on the first Keep into it. Where a video went is
+  // recorded here as I keep it, because the Save menu's own "contains" flag lags recent writes.
+  const keep = (() => {
+    const WL = 'Watch later';
+    const kept = JSON.parse(localStorage.getItem('yourtube.kept') ?? '{}'); // video id → lane or WL
+    const lanes = () => JSON.parse(localStorage.getItem('yourtube.lanes') ?? '[]');
+    let lists = JSON.parse(localStorage.getItem('yourtube.lists') ?? 'null'); // playlist title → id
+    const remember = l => localStorage.setItem('yourtube.lists', JSON.stringify(lists = l));
+
+    const saveMenu = async id => {
+      const opts = findAll(await innertube('playlist/get_add_to_playlist', { videoIds: [id] }), o => o.playlistAddToOptionRenderer)
+        .map(o => o.playlistAddToOptionRenderer);
+      remember(Object.fromEntries(opts.map(o => [text(o.title), o.playlistId])));
+      return opts.filter(o => o.containsSelectedVideos === 'ALL').map(o => text(o.title));
+    };
+    const edit = async (list, ids, add) => {
+      if (!lists) await saveMenu(ids[0]);
+      if (!lists[list]) {
+        if (add) remember({ ...lists, [list]: (await innertube('playlist/create', { title: list, privacyStatus: 'PRIVATE', videoIds: ids })).playlistId });
+        return;
+      }
+      const r = await innertube('browse/edit_playlist', { playlistId: lists[list], actions: ids.map(id => add
+        ? { action: 'ACTION_ADD_VIDEO', addedVideoId: id } : { action: 'ACTION_REMOVE_VIDEO_BY_VIDEO_ID', removedVideoId: id }) });
+      if (r.status !== 'STATUS_SUCCEEDED') throw new Error(r.status ?? 'not saved');
+    };
+    const store = () => localStorage.setItem('yourtube.kept', JSON.stringify(kept));
+    const mark = (id, list) => {
+      list ? kept[id] = list : delete kept[id];
+      store();
+      for (const b of document.querySelectorAll(`.yt-keep[data-id="${id}"]`)) {
+        b.classList.toggle('on', !!list);
+        b.replaceChildren(icon(list ? ICONS.bookmarked : ICONS.bookmark));
+      }
+      backlog.changed(id, list);
+    };
+    const machine = id => worker('/classify', { ids: [id], wait: true }).then(r => r[id]).catch(() => null);
+
+    // Move a video between lists; from or to may be null (keep, remove). Choosing a lane other than the machine's is a correction.
+    const move = async (v, d, from, to) => {
+      if (from === to) return;
+      mark(v.id, to);
+      try {
+        if (from) await edit(from, [v.id], false);
+        if (to) await edit(to, [v.id], true);
+      } catch (e) { mark(v.id, from); return toast(`Couldn't save: ${e.message}`); }
+      if (to && to !== WL && to !== d?.keep) worker('/correct', { id: v.id, kind: 'change', lane: d?.keep ?? null, chose: to }).catch(() => {});
+      toast(to ? `Saved to ${to}` : `Removed from ${from}`, to && ['Change', () => picker(v, d)]);
+    };
+    const not = (v, d, cur) => {
+      worker('/correct', { id: v.id, kind: 'not', lane: d.keep }).catch(() => {});
+      subs.drop(v.id, d.keep);
+      cur === d.keep ? move(v, d, cur, null) : toast(`Noted: not ${d.keep}`);
+    };
+
+    const picker = (v, d) => {
+      const opts = h('div', { class: 'yt-opts' }), acts = h('div', { class: 'yt-acts' }); // lanes scroll; acts stay in reach
+      const wrap = sheet(h('div', { class: 'yt-picker-head' }, h('div', { class: 'yt-sheet-video' }, 'Keep in…'), h('div', { class: 'yt-meta' }, v.title)),
+        opts, acts);
+      const act = f => () => { wrap.remove(); f(); };
+      const draw = cur => {
+        opts.replaceChildren(...[...lanes(), WL].map(l => h('button', { class: `yt-opt${l === cur ? ' on' : ''}`, onclick: act(() => move(v, d, cur, l)) },
+          icon(l === cur ? ICONS.check : l === WL ? ICONS.later : ICONS.lane), l)));
+        acts.replaceChildren(...[d?.keep && h('button', { class: 'yt-opt yt-warn', onclick: act(() => not(v, d, cur)) }, icon(ICONS.not), `Not ${d.keep}`),
+        cur && h('button', { class: 'yt-opt yt-warn', onclick: act(() => move(v, d, cur, null)) }, icon(ICONS.close), `Remove from ${cur}`)].filter(Boolean));
+      };
+      draw(kept[v.id]);
+      if (!kept[v.id]) saveMenu(v.id).then(has => {
+        const cur = has.find(l => l === WL || lanes().includes(l));
+        if (cur && wrap.isConnected) { mark(v.id, cur); draw(cur); }
+      }).catch(() => {});
+    };
+
+    // known(): the video's derived outputs if the page has them; otherwise the Worker classifies it now.
+    const button = (v, known) => {
+      const b = h('button', {
+        class: `yt-keep${kept[v.id] ? ' on' : ''}`, 'data-id': v.id, 'aria-label': 'Keep',
+        onclick: async () => {
+          b.disabled = true;
+          const k = known?.(), d = k?.lanes && !k.pending ? k : await machine(v.id);
+          b.disabled = false;
+          if (kept[v.id] || !d?.keep) picker(v, d);
+          else move(v, d, null, d.keep);
+        },
+      }, icon(kept[v.id] ? ICONS.bookmarked : ICONS.bookmark));
+      return b;
+    };
+
+    // A lane playlist's contents are the truth for what's kept in it.
+    const record = (ids, lane) => {
+      for (const [id, l] of Object.entries(kept)) if (l === lane) delete kept[id];
+      for (const id of ids) kept[id] = lane;
+      store();
+    };
+    const removeAll = async (list, ids) => { await edit(list, ids, false); ids.forEach(id => mark(id, null)); };
+    const laneOf = id => Object.entries(lists ?? {}).find(([t, p]) => p === id && lanes().includes(t))?.[0];
+    return { button, record, removeAll, laneOf };
+  })();
+
+  // ── Subscriptions: our own list ─────────────────────────────────────────────
+  // All is YouTube's own feed, paged as I scroll; rows the Worker hasn't classified are sent to it. Lane, listen, Other
+  // and typed intent query the Worker's fresh set (every subscription upload that hasn't gone stale), so they're
+  // complete and instant. Music is hidden.
+  const subs = (() => {
+    const s = { lane: 'All', listen: false, intent: null }; // intent: { text, ids?: Set, error? }
+    const info = new Map(), progress = new Map();          // video id → derived outputs; → watch progress seen in the feed
+    let root, input, clearBtn, chips, note, list, more;
+    let feed = [], next, busy = false, fresh = { lanes: [], videos: [] }, loaded = 0, polling;
+
+    const freshRow = v => row({ id: v.id, title: v.title, channel: v.channel, channelUrl: `/channel/${v.channelId}/videos`,
+      url: `/watch?v=${v.id}`, meta: [v.minutes && (v.minutes < 60 ? `${v.minutes} min` : `${Math.floor(v.minutes / 60)} h ${v.minutes % 60} min`), ago(v.published)].filter(Boolean), progress: progress.get(v.id) ?? 0 },
+    keep.button(v, () => v));
+    const feedRow = v => row({ ...v, sorting: !info.get(v.id) || info.get(v.id).pending }, keep.button(v, () => info.get(v.id)));
+
+    const freshView = () => s.lane !== 'All' || s.listen || !!s.intent;
+    const inLane = (v, l) => l === 'All' || (l === 'Other' ? v.unmatched : v.lanes.includes(l));
+    const shown = v => !info.get(v.id)?.music && !info.get(v.id)?.gone;
+    const pool = () => s.intent && !s.intent.ids ? []
+      : fresh.videos.filter(v => (!s.listen || v.listen) && (!s.intent?.ids || s.intent.ids.has(v.id)));
+
+    const render = () => {
+      const p = pool(), rows = p.filter(v => inLane(v, s.lane));
+      chips.replaceChildren(
+        h('button', { class: `yt-chip${s.listen ? ' on' : ''}`, onclick: () => set({ listen: !s.listen }) }, icon(ICONS.listen), 'Listen'),
+        ...['All', ...fresh.lanes, 'Other'].map(l => h('button', { class: `yt-chip${l === s.lane ? ' on' : ''}`, onclick: () => set({ lane: l }) },
+          l, l !== 'All' && h('small', {}, String(p.filter(v => inLane(v, l)).length)))));
+      clearBtn.hidden = !s.intent;
+      note.textContent = !s.intent ? '' : s.intent.error ?? (s.intent.ids ? `${rows.length} matches from subscription uploads still fresh` : 'Looking…');
+      list.replaceChildren(...(freshView() ? rows.map(freshRow) : feed.filter(shown).map(feedRow)));
+      more.hidden = freshView() || next === null;
+    };
+    const set = patch => {
+      Object.assign(s, patch);
+      render();
+      chips.querySelector(`.on:not(:first-child)`)?.scrollIntoView({ inline: 'nearest', block: 'nearest' });
+      fill();
+    };
+
+    const search = async e => {
+      e.preventDefault();
+      const q = input.value.trim();
+      if (!q) return clear();
+      input.blur();
+      const it = s.intent = { text: q };
+      render();
+      try { it.ids = new Set(await worker('/intent', { text: q })); } catch (err) { it.error = `Couldn't search: ${err.message}`; }
+      if (s.intent === it) render();
+    };
+    const clear = () => { input.value = ''; set({ intent: null }); };
+
+    const classify = async ids => {
+      try { for (const [id, d] of Object.entries(await worker('/classify', { ids }))) info.set(id, d); } catch {}
+    };
+    const load = async () => {
+      if (busy || next === null) return;
+      busy = true;
+      let ok = true;
+      try {
+        const r = await innertube('browse', next ? { continuation: next } : { browseId: 'FEsubscriptions' });
+        next = nextToken(r) ?? null;
+        const items = findAll(r, o => o.videoWithContextRenderer)
+          .map(o => toItem('YTM-VIDEO-WITH-CONTEXT-RENDERER', o.videoWithContextRenderer)).filter(Boolean);
+        for (const v of items) progress.set(v.id, v.progress);
+        await classify(items.map(v => v.id));
+        feed.push(...items);
+        if (!freshView()) list.append(...items.filter(shown).map(feedRow));
+        poll();
+      } catch (e) { ok = false; toast(`Couldn't load subscriptions: ${e.message}`); }
+      busy = false;
+      more.hidden = freshView() || next === null;
+      if (ok) fill();
+    };
+    // Keep loading while the end of the list is within two screens.
+    const fill = () => { if (root?.isConnected && !freshView() && more.getBoundingClientRect().top < innerHeight * 2) load(); };
+    // Rows still being sorted are asked about again each minute; the Worker classifies a few at a time.
+    const poll = () => {
+      clearTimeout(polling);
+      polling = setTimeout(async () => {
+        const ids = feed.map(v => v.id).filter(id => !info.get(id) || info.get(id).pending).slice(0, 100);
+        if (!ids.length || !root?.isConnected) return;
+        await classify(ids);
+        if (!freshView()) render();
+        poll();
+      }, 60e3);
+    };
+    // "Not <lane>": the video leaves that lane at once.
+    const drop = (id, lane) => {
+      for (const d of [info.get(id), fresh.videos.find(v => v.id === id)]) {
+        if (d?.lanes) { d.lanes = d.lanes.filter(l => l !== lane); d.unmatched = !d.lanes.length; }
+      }
+      if (root?.isConnected) render();
+    };
+
+    const refresh = async () => {
+      loaded = Date.now();
+      feed = [];
+      next = undefined;
+      const f = worker('/feed').then(r => { fresh = r; localStorage.setItem('yourtube.lanes', JSON.stringify(r.lanes)); }).catch(() => {});
+      render();
+      load();
+      await f;
+      render();
+    };
+    const build = () => {
+      root = h('div', { class: 'yt-own' },
+        h('form', { class: 'yt-intent', onsubmit: search }, icon(ICONS.spark, 'yt-gemini'),
+          // A textarea (not <input>) so Chromium doesn't overlay its autofill accessory bar above the keyboard.
+          input = h('textarea', { rows: 1, placeholder: 'What are you in the mood for?', enterkeyhint: 'search', autocomplete: 'off',
+            onkeydown: e => { if (e.key === 'Enter') search(e); } }),
+          clearBtn = h('button', { type: 'button', class: 'yt-icon-btn', 'aria-label': 'Clear', onclick: clear }, icon(ICONS.close))),
+        chips = h('div', { class: 'yt-chips yt-lanes' }),
+        note = h('div', { class: 'yt-note' }),
+        list = h('div'),
+        more = h('div', { class: 'yt-note yt-more' }, 'Loading…'));
+    };
+    const mount = () => {
+      if (!root) build();
+      if (!root.isConnected) document.querySelector('ytm-app')?.append(root);
+      document.documentElement.classList.add('yt-own-on');
+      addEventListener('scroll', fill, { passive: true });
+      Date.now() - loaded > 10 * 60e3 ? refresh() : fill();
+    };
+    const unmount = () => {
+      root?.remove();
+      document.documentElement.classList.remove('yt-own-on');
+      removeEventListener('scroll', fill);
+    };
+    return { mount, unmount, drop };
+  })();
+
+  // ── Lane playlists: our own list ────────────────────────────────────────────
+  // The whole playlist, ordered for watching: soonest to go stale first, evergreen last (oldest saved first). Shelf life
+  // never shows on a row; it orders, filters, and finds what has gone stale. Cached on the device, refreshed on open.
+  const backlog = (() => {
+    const SHELVES = { Weeks: s => s != null && s <= 30, Months: s => s > 30, Evergreen: s => s === null };
+    const left = x => x.d?.shelf == null || !x.d.published ? Infinity : x.d.shelf - (Date.now() - x.d.published) / 864e5; // days until stale
+    const SORTS = { // pos: place in the playlist, i.e. order saved
+      'Soonest stale': (a, b) => left(a) - left(b) || a.pos - b.pos,
+      'Recently added': (a, b) => b.pos - a.pos,
+      'Oldest added': (a, b) => a.pos - b.pos,
+      'Length': (a, b) => a.secs - b.secs,
+    };
+    const s = { listen: false, shelf: null, sort: 'Soonest stale', menu: false };
+    const spared = new Set(JSON.parse(localStorage.getItem('yourtube.spared') ?? '[]')); // stale, but I kept them
+    let root, id, lane, items = [], loading = false; // items: { v, d, pos, secs }
+    const save = () => localStorage.setItem(`yourtube.lane.${id}`, JSON.stringify(items));
+
+    const render = () => {
+      if (!root?.isConnected) return;
+      const shown = items.filter(x => (!s.listen || x.d?.listen) && (!s.shelf || SHELVES[s.shelf](x.d?.shelf))).sort(SORTS[s.sort]);
+      const stale = items.filter(x => left(x) < 0 && !spared.has(x.v.id));
+      root.replaceChildren(...[
+        h('div', { class: 'yt-plh' }, h('div', { class: 'yt-plh-title' }, lane),
+          h('div', { class: 'yt-meta' }, `${items.length} videos · ${items.filter(x => !(x.v.progress >= 95)).length} to watch`)),
+        h('div', { class: 'yt-chips yt-lanes' },
+          h('button', { class: `yt-chip${s.listen ? ' on' : ''}`, onclick: () => set({ listen: !s.listen }) }, icon(ICONS.listen), 'Listen'),
+          ...Object.keys(SHELVES).map(k => h('button', { class: `yt-chip${s.shelf === k ? ' on' : ''}`, onclick: () => set({ shelf: s.shelf === k ? null : k }) }, k)),
+          h('button', { class: 'yt-chip', onclick: () => set({ menu: !s.menu }) }, icon(ICONS.sort), s.sort)),
+        s.menu && h('div', { class: 'yt-menu' }, ...Object.keys(SORTS).map(k =>
+          h('button', { class: `yt-opt${k === s.sort ? ' on' : ''}`, onclick: () => set({ sort: k, menu: false }) }, icon(k === s.sort ? ICONS.check : ''), k))),
+        stale.length > 0 && h('div', { class: 'yt-banner' },
+          h('span', {}, `${stale.length} video${stale.length > 1 ? 's have' : ' has'} gone stale`), h('button', { onclick: () => review(stale) }, 'Review')),
+        h('div', {}, ...shown.map(x => row(x.v, keep.button(x.v, () => x.d)))),
+        !shown.length && h('div', { class: 'yt-note yt-more' }, loading ? 'Loading…' : items.length ? 'Nothing matches.' : 'Nothing kept here yet.')].filter(Boolean));
+    };
+    const set = patch => { Object.assign(s, patch); render(); };
+
+    // One sheet, everything ticked. Unticking keeps a video and records that it outlived its shelf life.
+    const review = stale => {
+      const keepIds = new Set();
+      const go = h('button', { class: 'yt-primary', onclick: async () => {
+        wrap.remove();
+        for (const v of keepIds) { spared.add(v); worker('/correct', { id: v, kind: 'stale', lane }).catch(() => {}); }
+        localStorage.setItem('yourtube.spared', JSON.stringify([...spared]));
+        const gone = stale.map(x => x.v.id).filter(v => !keepIds.has(v));
+        try { if (gone.length) await keep.removeAll(lane, gone), toast(`Removed ${gone.length} from ${lane}`); }
+        catch (e) { toast(`Couldn't remove: ${e.message}`); }
+        render();
+      } }, `Remove ${stale.length}`);
+      const wrap = sheet(
+        h('div', { class: 'yt-picker-head' }, h('div', { class: 'yt-sheet-video' }, `Remove ${stale.length} stale video${stale.length > 1 ? 's' : ''}?`),
+          h('div', { class: 'yt-meta' }, `From ${lane}. Untick what you still want.`)),
+        h('div', { class: 'yt-opts' }, ...stale.map(x => h('label', { class: 'yt-check' },
+          h('input', { type: 'checkbox', checked: true, onchange: e => {
+            e.target.checked ? keepIds.delete(x.v.id) : keepIds.add(x.v.id);
+            go.textContent = `Remove ${stale.length - keepIds.size}`;
+          } }),
+          h('div', {}, h('div', { class: 'yt-title' }, x.v.title), h('div', { class: 'yt-meta' }, [x.v.channel, ...x.v.meta].join(' · ')))))),
+        go);
+    };
+
+    const load = async () => {
+      const at = id, vs = [];
+      loading = true;
+      try {
+        for (let r = await innertube('browse', { browseId: `VL${at}` }), k; ; r = await innertube('browse', { continuation: k })) {
+          vs.push(...findAll(r, o => o.playlistVideoRenderer).map(o => toItem('YTM-PLAYLIST-VIDEO-RENDERER', o.playlistVideoRenderer)).filter(Boolean));
+          if (!(k = nextToken(r))) break;
+        }
+        const info = await worker('/classify', { ids: vs.map(v => v.id) }).catch(() => ({}));
+        if (at !== id) return;
+        items = vs.map((v, pos) => ({ v, d: info[v.id], pos, secs: isDuration(v.length) ? seconds(v.length) : 0 }));
+        keep.record(vs.map(v => v.id), lane);
+        save();
+      } catch (e) { toast(`Couldn't load ${lane}: ${e.message}`); }
+      loading = false;
+      render();
+    };
+    // A video kept elsewhere or removed from this lane (picker, review) leaves the list at once.
+    const changed = (vid, list) => {
+      if (list === lane || !items.some(x => x.v.id === vid)) return;
+      items = items.filter(x => x.v.id !== vid);
+      save();
+      render();
+    };
+
+    const mount = (list, title) => {
+      if (id !== list) {
+        [id, lane] = [list, title];
+        Object.assign(s, { listen: false, shelf: null, menu: false });
+        items = JSON.parse(localStorage.getItem(`yourtube.lane.${id}`) ?? '[]');
+      }
+      root ??= h('div', { class: 'yt-own' });
+      document.querySelector('ytm-app')?.append(root);
+      document.documentElement.classList.add('yt-own-on');
+      render();
+      load();
+    };
+    const unmount = () => { root?.remove(); document.documentElement.classList.remove('yt-own-on'); };
+    return { mount, unmount, changed };
+  })();
+
   // ── Installable web app: YouTube ships no manifest, so we provide one ──────
   const installable = () => {
     const bg = getComputedStyle(document.documentElement).getPropertyValue('--yt-bg').trim(); // splash + icon tile follow the theme
@@ -483,7 +878,7 @@
 
     /* ask sheet */
     html.yt-locked, html.yt-locked body { overflow:hidden !important; }
-    .yt-sheet-wrap { position:fixed; left:0; right:0; top:0; height:100vh; z-index:99999; display:flex; align-items:flex-end;
+    .yt-sheet-wrap { position:fixed; left:0; right:0; top:0; height:100dvh; z-index:99999; display:flex; align-items:flex-end;
       background:#0008; animation:yt-fade .2s ease; }
     .yt-sheet { width:100%; height:88svh; max-height:calc(100% - 12px); background:var(--yt-bg); color:var(--yt-fg);
       border-radius:28px 28px 0 0; display:flex; flex-direction:column; font:15px/1.6 var(--yt-font);
@@ -531,6 +926,58 @@
       padding:10px 0; resize:none; box-sizing:border-box; height:41px; min-height:0 !important; max-height:120px; }
     .yt-send { border:0; width:40px; height:40px; border-radius:50%; background:var(--yt-accent); color:var(--yt-bg); display:grid; place-items:center; }
     .yt-send .yt-icon { width:18px; height:18px; }
+
+    /* our own lists */
+    html.yt-own-on ytm-app > .page-container { display:none !important; }
+    .yt-own { padding:4px 0 72px; min-height:100vh; box-sizing:border-box; color:var(--yt-fg); font:14px/1.35 var(--yt-font); }
+    .yt-intent { display:flex; align-items:center; gap:10px; margin:4px 12px 0; padding:0 4px 0 14px; border-radius:22px; background:var(--yt-surface); }
+    .yt-intent .yt-icon { width:18px; height:18px; }
+    .yt-intent textarea { flex:1; min-width:0; border:0; outline:0; background:none; color:var(--yt-fg); font:14.5px/1.4 var(--yt-font);
+      padding:10px 0; resize:none; height:41px; min-height:0 !important; box-sizing:border-box; }
+    .yt-intent .yt-icon-btn[hidden] { display:none; }
+    .yt-lanes { padding:10px 12px 8px; }
+    .yt-lanes .yt-chip { padding:6px 12px; }
+    .yt-lanes .yt-chip:first-child { padding-left:10px; }
+    .yt-chip.on { background:var(--yt-fg); color:var(--yt-bg); border-color:var(--yt-fg); }
+    .yt-chip small { font-size:11.5px; opacity:.6; }
+    .yt-note { color:var(--yt-mute); font-size:12.5px; padding:0 16px 6px; }
+    .yt-note:empty, .yt-more[hidden] { display:none; }
+    .yt-more { padding:16px; text-align:center; }
+    .yt-sorting { font-style:italic; }
+    .yt-row .yt-keep { width:36px; height:44px; }
+    .yt-row .yt-keep.on { color:var(--yt-accent); }
+
+    /* lane picker, toast */
+    .yt-sheet.yt-picker { height:auto; padding-bottom:12px; }
+    .yt-picker-head { padding:6px 22px 10px; }
+    .yt-opts { overflow-y:auto; min-height:0; flex:0 1 auto; }
+    .yt-acts:not(:empty) { border-top:1px solid var(--yt-line); padding-top:4px; }
+    .yt-opt { display:flex; align-items:center; gap:16px; width:100%; border:0; background:none; color:var(--yt-fg);
+      font:15px var(--yt-font); padding:12px 22px; text-align:left; }
+    .yt-opt.on { color:var(--yt-accent); font-weight:600; }
+    .yt-opt.yt-warn { color:#d93025; }
+    .yt-toast { position:fixed; left:12px; right:12px; bottom:72px; z-index:99998; display:flex; align-items:center; gap:8px;
+      min-height:44px; box-sizing:border-box; padding:4px 4px 4px 16px; border-radius:12px; background:#303134; color:#e8eaed;
+      font:14px var(--yt-font); box-shadow:0 2px 8px #0004; animation:yt-up .2s ease; }
+    .yt-toast span { flex:1; }
+    .yt-toast button { border:0; background:none; color:#a8c7fa; font:500 14px var(--yt-font); padding:10px 12px; }
+
+    /* lane playlists */
+    html.yt-own-on .topbar-transparent-background { background:var(--yt-bg) !important; }
+    html.yt-own-on .topbar-transparent-background :is(svg, path) { fill:var(--yt-fg) !important; }
+    .yt-plh { padding:12px 16px 2px; }
+    .yt-plh-title { font-size:24px; font-weight:600; letter-spacing:-.01em; }
+    .yt-menu { margin:0 12px 8px; border-radius:14px; background:var(--yt-surface); overflow:hidden; }
+    .yt-menu .yt-opt { padding:10px 16px; }
+    .yt-banner { display:flex; align-items:center; margin:2px 12px 8px; padding:4px 4px 4px 14px; border-radius:12px;
+      background:#d930251f; color:var(--yt-fg); font-size:13.5px; }
+    .yt-banner span { flex:1; }
+    .yt-banner button { border:0; background:none; color:var(--yt-accent); font:600 13.5px var(--yt-font); padding:10px 12px; }
+    .yt-check { display:flex; gap:14px; align-items:flex-start; padding:10px 22px; }
+    .yt-check input { width:20px; height:20px; margin:2px 0 0; accent-color:var(--yt-accent); flex:none; }
+    .yt-check .yt-title { font-size:14.5px; -webkit-line-clamp:2; }
+    .yt-primary { margin:12px 16px 4px; border:0; border-radius:22px; padding:12px; background:var(--yt-accent); color:var(--yt-bg);
+      font:500 15px var(--yt-font); }
   `;
   const style = h('style', { id: 'yourtube-css' }, css);
   document.head.append(style);
@@ -576,6 +1023,22 @@
   });
   scan();
   installable();
+
+  // Our own pages replace YouTube's list where we have one (if this device has the Worker's token):
+  // Subscriptions, and lane playlists.
+  const route = () => {
+    subs.unmount();
+    backlog.unmount();
+    if (!TOKEN) return;
+    const list = location.pathname === '/playlist' && new URLSearchParams(location.search).get('list');
+    const lane = list && keep.laneOf(list);
+    if (location.pathname === '/feed/subscriptions') subs.mount();
+    else if (lane) backlog.mount(list, lane);
+  };
+  navigation.addEventListener('navigatesuccess', route);
+  cleanups.push(() => { navigation.removeEventListener('navigatesuccess', route); subs.unmount(); backlog.unmount(); });
+  route();
+  if (TOKEN) syncChannels().catch(() => {});
 
   window.__yourtube = { destroy: () => { ask.close(); cleanups.forEach(f => f()); } };
 })();
