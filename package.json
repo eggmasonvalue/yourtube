@@ -1,0 +1,15 @@
+{
+  "name": "yourtube",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "lint": "eslint .",
+    "lint:md": "markdownlint-cli2"
+  },
+  "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "eslint": "^10.15.0",
+    "globals": "^17.14.0",
+    "markdownlint-cli2": "^0.24.2"
+  }
+}

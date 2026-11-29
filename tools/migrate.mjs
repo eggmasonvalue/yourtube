@@ -1,4 +1,4 @@
-// Migrate playlists into lanes (docs/PRODUCT.md, "Migrations re-triage"). Needs the phone's YouTube tab attached
+// Migrate playlists into lanes (context/DECISIONS.md, "Migrations re-triage"). Needs the phone's YouTube tab attached
 // (tools/cdp.mjs) and worker/.dev.vars. State lives in scratch/migrate/ (gitignored); every step can be re-run.
 //   node tools/migrate.mjs read "Watch later" Info …   read the playlists' videos from the phone
 //   node tools/migrate.mjs classify                    classify them through the Worker, paced to Gemini's rate limit; resumable
