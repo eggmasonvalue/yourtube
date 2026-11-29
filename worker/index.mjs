@@ -3,7 +3,7 @@
 //   PUT  /channels {ids}   the subscription list, sent by the userscript
 //   POST /classify {ids, wait?} → { id: derived outputs }; ids never seen are classified on the spot (wait: before replying)
 //   POST /feed             → { lanes, videos }: subscription uploads that haven't gone stale, newest first
-//   POST /intent {text}    → ids of those that fit a typed intent, newest first
+//   POST /intent {text, videos?}    → ids that fit a typed intent, from the fresh set or the videos given
 //   POST /correct {id, kind, lane, chose}  → records a correction from normal use
 //   cron, every 10 min     renew push subscriptions; retry videos the model couldn't answer
 // Answers are cached per video; lanes, shelf life and listen are derived on every read, so a logic change applies at once.
@@ -156,15 +156,18 @@ const fresh = async env => {
 };
 
 // Typed intent, in one request: the intent is the input, each fresh video one yes/no question (the API takes up to 1,000).
-const intent = async (env, { text }) => {
-  const list = await fresh(env);
+// Typed intent over the fresh set, or over videos the page sends (Watch Later: asked about, never stored).
+// The strictness lives in the shared input: put in each question it doubled the tokens; put here it halved loose matches.
+const intent = async (env, { text, videos }) => {
+  const list = (videos ?? (await fresh(env)).map(r => {
+    const { video, minutes } = JSON.parse(r.meta);
+    return { id: r.id, title: video.title, channel: video.channelName, minutes };
+  })).slice(0, 1000); // the most one request takes
   if (!list.length) return [];
-  const qs = Object.fromEntries(list.map(r => {
-    const { video } = JSON.parse(r.meta);
-    return [r.id, { ask: `Does this video fit what I want? "${video.title}" by ${video.channelName}${video.duration ? `, ${video.duration}` : ''}.` }];
-  }));
-  const { answers } = await providers.gemini({ key: env.GEMINI_KEY, retries: 0 })(`What I want to watch: ${text}`, qs);
-  return list.filter(r => answers[r.id] >= 0.5).map(r => r.id);
+  const qs = Object.fromEntries(list.map(v => [v.id, { ask: `Is this video a good pick for it? "${v.title}" by ${v.channel}${v.minutes ? `, ${v.minutes} min` : ''}.` }]));
+  const { answers } = await providers.gemini({ key: env.GEMINI_KEY, retries: 0 })(`What I want to watch right now: ${text}. ` +
+    "A video only fits if it plainly matches in subject and in mood or effort; a stretch, a loosely related topic, or a different mood doesn't count.", qs);
+  return list.filter(v => answers[v.id] >= 0.5).map(v => v.id);
 };
 
 // ── Routes ─────────────────────────────────────────────────────────────────────

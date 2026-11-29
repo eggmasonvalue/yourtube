@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YourTube
 // @namespace    yourtube
-// @version      0.4.3
+// @version      0.4.4
 // @description  Text-first YouTube: subscriptions sorted into lanes, Keep, typed intent, and Gemini "Ask" per video.
 // @author       eggmasonvalue
 // @license      MIT
@@ -142,6 +142,26 @@
       h('div', { class: 'yt-sheet yt-picker' }, h('div', { class: 'yt-handle' }), ...kids));
     document.body.append(wrap);
     return wrap;
+  };
+  // The typed-intent box. find(text) → matching ids; show(intent) re-renders with { text, ids?: Set, error? }, or null when cleared.
+  const intentBox = (find, show) => {
+    let cur = null;
+    const set = v => { cur = v; clearBtn.hidden = !v; show(v); };
+    const search = async e => {
+      e.preventDefault();
+      const text = input.value.trim(), it = { text };
+      if (!text) return clear();
+      input.blur();
+      set(it);
+      try { it.ids = new Set(await find(text)); } catch (err) { it.error = `Couldn't search: ${err.message}`; }
+      if (cur === it) show(it);
+    };
+    const clear = () => { input.value = ''; set(null); };
+    // A textarea (not <input>) so Chromium doesn't overlay its autofill accessory bar above the keyboard.
+    const input = h('textarea', { rows: 1, placeholder: 'What are you in the mood for?', enterkeyhint: 'search', autocomplete: 'off',
+      onkeydown: e => { if (e.key === 'Enter') search(e); } });
+    const clearBtn = h('button', { type: 'button', class: 'yt-icon-btn', 'aria-label': 'Clear', hidden: true, onclick: clear }, icon(ICONS.close));
+    return h('form', { class: 'yt-intent', onsubmit: search }, icon(ICONS.spark, 'yt-gemini'), input, clearBtn);
   };
   const ago = ms => {
     const m = (Date.now() - ms) / 6e4;
@@ -556,7 +576,7 @@
   const subs = (() => {
     const s = { lane: 'All', listen: false, intent: null }; // intent: { text, ids?: Set, error? }
     const info = new Map(), progress = new Map();          // video id → derived outputs; → watch progress seen in the feed
-    let root, input, clearBtn, chips, note, list, more;
+    let root, chips, note, list, more;
     let feed = [], next, busy = false, fresh = { lanes: [], videos: [] }, loaded = 0, polling;
 
     const freshRow = v => row({ id: v.id, title: v.title, channel: v.channel, channelUrl: `/channel/${v.channelId}/videos`,
@@ -576,7 +596,6 @@
         h('button', { class: `yt-chip${s.listen ? ' on' : ''}`, onclick: () => set({ listen: !s.listen }) }, icon(ICONS.listen), 'Listen'),
         ...['All', ...fresh.lanes, 'Other'].map(l => h('button', { class: `yt-chip${l === s.lane ? ' on' : ''}`, onclick: () => set({ lane: l }) },
           l, l !== 'All' && h('small', {}, String(p.filter(v => inLane(v, l)).length)))));
-      clearBtn.hidden = !s.intent;
       note.textContent = !s.intent ? '' : s.intent.error ?? (s.intent.ids ? `${rows.length} matches from subscription uploads still fresh` : 'Looking…');
       list.replaceChildren(...(freshView() ? rows.map(freshRow) : feed.filter(shown).map(feedRow)));
       more.hidden = freshView() || next === null;
@@ -587,18 +606,6 @@
       chips.querySelector(`.on:not(:first-child)`)?.scrollIntoView({ inline: 'nearest', block: 'nearest' });
       fill();
     };
-
-    const search = async e => {
-      e.preventDefault();
-      const q = input.value.trim();
-      if (!q) return clear();
-      input.blur();
-      const it = s.intent = { text: q };
-      render();
-      try { it.ids = new Set(await worker('/intent', { text: q })); } catch (err) { it.error = `Couldn't search: ${err.message}`; }
-      if (s.intent === it) render();
-    };
-    const clear = () => { input.value = ''; set({ intent: null }); };
 
     const classify = async ids => {
       try { for (const [id, d] of Object.entries(await worker('/classify', { ids }))) info.set(id, d); } catch {}
@@ -655,11 +662,7 @@
     };
     const build = () => {
       root = h('div', { class: 'yt-own' },
-        h('form', { class: 'yt-intent', onsubmit: search }, icon(ICONS.spark, 'yt-gemini'),
-          // A textarea (not <input>) so Chromium doesn't overlay its autofill accessory bar above the keyboard.
-          input = h('textarea', { rows: 1, placeholder: 'What are you in the mood for?', enterkeyhint: 'search', autocomplete: 'off',
-            onkeydown: e => { if (e.key === 'Enter') search(e); } }),
-          clearBtn = h('button', { type: 'button', class: 'yt-icon-btn', 'aria-label': 'Clear', onclick: clear }, icon(ICONS.close))),
+        intentBox(text => worker('/intent', { text }), intent => set({ intent })),
         chips = h('div', { class: 'yt-chips yt-lanes' }),
         note = h('div', { class: 'yt-note' }),
         list = h('div'),
@@ -692,13 +695,13 @@
       'Oldest added': (a, b) => a.pos - b.pos,
       'Length': (a, b) => a.secs - b.secs,
     };
-    const s = { listen: false, shelf: null, sort: 'Soonest stale', menu: false };
-    let root, id, lane, plain, items = [], loading = false; // items: { v, d, pos, secs }; plain: Watch Later, YouTube's order, untouched by the machine
+    const s = { listen: false, shelf: null, sort: 'Soonest stale', menu: false, intent: null }; // intent: Watch Later only, as on Subscriptions
+    let root, box, id, lane, plain, items = [], loading = false; // items: { v, d, pos, secs }; plain: Watch Later, YouTube's order, untouched by the machine
     const save = () => localStorage.setItem(`yourtube.lane.${id}`, JSON.stringify(items));
 
     const render = () => {
       if (!root?.isConnected) return;
-      const shown = plain ? items : items.filter(x => (!s.listen || x.d?.listen) && (!s.shelf || SHELVES[s.shelf](x.d?.shelf))).sort(SORTS[s.sort]);
+      const shown = plain ? items.filter(x => !s.intent || s.intent.ids?.has(x.v.id)) : items.filter(x => (!s.listen || x.d?.listen) && (!s.shelf || SHELVES[s.shelf](x.d?.shelf))).sort(SORTS[s.sort]);
       const stale = plain ? [] : items.filter(x => left(x) < 0 && !x.d.spared); // spared: stale, but I kept it
       root.replaceChildren(...[
         h('div', { class: 'yt-plh' }, h('div', { class: 'yt-plh-title' }, lane),
@@ -711,8 +714,10 @@
           h('button', { class: `yt-opt${k === s.sort ? ' on' : ''}`, onclick: () => set({ sort: k, menu: false }) }, icon(k === s.sort ? ICONS.check : ''), k))),
         stale.length > 0 && h('div', { class: 'yt-banner' },
           h('span', {}, `${stale.length} video${stale.length > 1 ? 's have' : ' has'} gone stale`), h('button', { onclick: () => review(stale) }, 'Review')),
+        plain && box,
+        plain && s.intent && h('div', { class: 'yt-note' }, s.intent.error ?? (s.intent.ids ? `${shown.length} matches in Watch later` : 'Looking…')),
         h('div', {}, ...shown.map(x => row(x.v, keep.button(x.v, () => plain ? null : x.d)))),
-        !shown.length && h('div', { class: 'yt-note yt-more' }, loading ? 'Loading…' : items.length ? 'Nothing matches.' : 'Nothing kept here yet.')].filter(Boolean));
+        !shown.length && !s.intent && h('div', { class: 'yt-note yt-more' }, loading ? 'Loading…' : items.length ? 'Nothing matches.' : 'Nothing kept here yet.')].filter(Boolean));
     };
     const set = patch => { Object.assign(s, patch); render(); };
 
@@ -770,7 +775,10 @@
     const mount = (list, title) => {
       if (id !== list) {
         [id, lane, plain] = [list, title, list === 'WL'];
-        Object.assign(s, { listen: false, shelf: null, menu: false });
+        Object.assign(s, { listen: false, shelf: null, menu: false, intent: null });
+        // Watch Later is searched as it stands: titles, channels and lengths only, nothing stored or classified.
+        box = plain && intentBox(text => worker('/intent', { text, videos: items.map(x => ({ id: x.v.id, title: x.v.title, channel: x.v.channel, minutes: Math.round(x.secs / 60) })) }),
+          intent => set({ intent }));
         items = JSON.parse(localStorage.getItem(`yourtube.lane.${id}`) ?? '[]');
       }
       root ??= h('div', { class: 'yt-own' });

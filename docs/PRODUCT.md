@@ -83,7 +83,7 @@ Derived in code, from those answers and metadata:
 | **Listen** | the *listen* filter in triage and backlog |
 | **Unmatched**: no topic fires | the ~15% alarm |
 
-Asked per session, not cached: **typed intent** ("something light while I eat"), one `noul` per video over every classified subscription upload that hasn't gone stale, not just the loaded rows; one request carries up to 1,000 (in the first classifier release). A repeated intent can become a topic or a lane.
+Asked per session, not cached: **typed intent** ("something light while I eat"), one `noul` per video over every classified subscription upload that hasn't gone stale, not just the loaded rows; one request carries up to 1,000 (in the first classifier release). The strictness (a video fits only if it plainly matches in subject and in mood or effort) is said once in the shared input: per question it doubled the tokens. A repeated intent can become a topic or a lane.
 
 - **Metadata answers the rest, no model:** music (YouTube category 10, ~97% on a labelled sample), Shorts, length, live/upcoming, language, age, channel.
 - **Not asked:** format (nothing reads it; "only interviews" is a typed intent), quality or bait (Ask's territory), worth my time (my call), mental effort (typed intent).
@@ -128,7 +128,7 @@ Lanes are personal: they live in the owner's private config (`personal/`, a sepa
 
 | Playlist | Role |
 |---|---|
-| **Watch Later** | Manual escape hatch: putting something there overrules the classifier, so the machine never classifies, orders or touches it. Shown as text rows in YouTube's order, no chips. Its current contents are migrated once. |
+| **Watch Later** | Manual escape hatch: putting something there overrules the classifier, so the machine never classifies, orders or touches it. Shown as text rows in YouTube's order, no chips. Typed intent works here too, as a one-off filter: it's asked about titles, channels and lengths only, and nothing is stored. Its current contents are migrated once. |
 | **Lane playlists** | Machine-curated, one per lane. Fed by **Keep**. Tracked by playlist ID; visibly marked as machine-curated. |
 | **Manual playlists** | Purpose-built by me (e.g. music); never touched by the machine. |
 | **Legacy playlists** (info / infotainment / entertainment) | Sorting is ruined; migrated once into lanes, some time later. |
