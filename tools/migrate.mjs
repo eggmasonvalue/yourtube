@@ -1,5 +1,5 @@
 // Migrate playlists into lanes (docs/PRODUCT.md, "Migrations re-triage"). Needs the phone's YouTube tab attached
-// (tools/cdp.mjs), worker/.dev.vars and personal/config.mjs. State lives in scratch/migrate/ (gitignored); every step can be re-run.
+// (tools/cdp.mjs) and worker/.dev.vars. State lives in scratch/migrate/ (gitignored); every step can be re-run.
 //   node tools/migrate.mjs read "Watch later" Info …   read the playlists' videos from the phone
 //   node tools/migrate.mjs classify                    classify them through the Worker, paced to Gemini's rate limit; resumable
 //   node tools/migrate.mjs plan                        where each video goes; stale and deleted ones are numbered for approval
@@ -8,8 +8,8 @@
 // A source left empty is deleted (never Watch Later). Writes add before they remove, and skip what's already done.
 import fs from 'node:fs';
 import { evaluate } from './cdp.mjs';
-import { WORKER } from '../personal/config.mjs'; // the Worker's URL, kept private
 
+const WORKER = 'https://yourtube.eggmasonvalue.workers.dev';
 const DIR = 'scratch/migrate', WL = 'Watch later', ANY = 'jNQXAC9IVRw'; // ANY: a video to ask the Save menu about
 const TOKEN = fs.readFileSync('worker/.dev.vars', 'utf8').match(/^TOKEN=(.*)$/m)[1].trim();
 const load = f => JSON.parse(fs.readFileSync(`${DIR}/${f}.json`, 'utf8'));
