@@ -462,7 +462,7 @@
       return opts.filter(o => o.containsSelectedVideos === 'ALL').map(o => text(o.title));
     };
     const edit = async (list, ids, add) => {
-      if (list !== WL && !lists) await saveMenu(ids[0]);
+      if (list !== WL && !lists?.[list]) await saveMenu(ids[0]); // refreshed before ever creating: it may exist already
       const playlistId = list === WL ? 'WL' : lists[list];
       if (!playlistId) {
         if (add) remember({ ...lists, [list]: (await innertube('playlist/create', { title: list, privacyStatus: 'PRIVATE', videoIds: ids })).playlistId });
