@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YourTube
 // @namespace    yourtube
-// @version      0.4.4
+// @version      0.4.5
 // @description  Text-first YouTube: subscriptions sorted into lanes, Keep, typed intent, and Gemini "Ask" per video.
 // @author       eggmasonvalue
 // @license      MIT
@@ -574,8 +574,8 @@
   // and typed intent query the Worker's fresh set (every subscription upload that hasn't gone stale), so they're
   // complete and instant. Music is hidden.
   const subs = (() => {
-    const s = { lane: 'All', listen: false, intent: null }; // intent: { text, ids?: Set, error? }
-    const info = new Map(), progress = new Map();          // video id → derived outputs; → watch progress seen in the feed
+    const s = { lanes: new Set(), listen: false, intent: null }; // empty lanes = All; intent: { text, ids?: Set, error? }
+    const info = new Map(), progress = new Map();                // video id → derived outputs; → watch progress seen in the feed
     let root, chips, note, list, more;
     let feed = [], next, busy = false, fresh = { lanes: [], videos: [] }, loaded = 0, polling;
 
@@ -584,26 +584,42 @@
     keep.button(v, () => v));
     const feedRow = v => row({ ...v, sorting: !info.get(v.id) || info.get(v.id).pending }, keep.button(v, () => info.get(v.id)));
 
-    const freshView = () => s.lane !== 'All' || s.listen || !!s.intent;
-    const inLane = (v, l) => l === 'All' || (l === 'Other' ? v.unmatched : v.lanes.includes(l));
+    const freshView = () => s.lanes.size > 0 || s.listen || !!s.intent;
+    const inLane = (v, l) => l === 'Other' ? v.unmatched : v.lanes.includes(l);
     const shown = v => !info.get(v.id)?.music && !info.get(v.id)?.gone;
     const pool = () => s.intent && !s.intent.ids ? []
       : fresh.videos.filter(v => (!s.listen || v.listen) && (!s.intent?.ids || s.intent.ids.has(v.id)));
 
     const render = () => {
-      const p = pool(), rows = p.filter(v => inLane(v, s.lane));
+      const p = pool(), multi = s.lanes.size > 0;
+      const rows = multi ? p.filter(v => [...s.lanes].some(l => inLane(v, l))) : p;
+      const covered = multi ? new Set(rows.map(v => v.id)) : null;
+      const all = [...fresh.lanes, 'Other'];
+      // Active lanes float right after All so multi-selected filters stay in reach; unselected lanes show net-new counts.
+      const ordered = [...[...s.lanes].filter(l => all.includes(l)), ...all.filter(l => !s.lanes.has(l))];
+      const count = l => {
+        if (!multi || s.lanes.has(l)) return String(p.filter(v => inLane(v, l)).length);
+        const n = p.filter(v => !covered.has(v.id) && inLane(v, l)).length;
+        return n ? `+${n}` : '0';
+      };
+      const toggle = l => {
+        const nextLanes = new Set(s.lanes), added = !nextLanes.has(l);
+        added ? nextLanes.add(l) : nextLanes.delete(l);
+        set({ lanes: nextLanes }, added ? l : null);
+      };
       chips.replaceChildren(
         h('button', { class: `yt-chip${s.listen ? ' on' : ''}`, onclick: () => set({ listen: !s.listen }) }, icon(ICONS.listen), 'Listen'),
-        ...['All', ...fresh.lanes, 'Other'].map(l => h('button', { class: `yt-chip${l === s.lane ? ' on' : ''}`, onclick: () => set({ lane: l }) },
-          l, l !== 'All' && h('small', {}, String(p.filter(v => inLane(v, l)).length)))));
+        h('button', { class: `yt-chip${!multi ? ' on' : ''}`, 'data-lane': 'All', onclick: () => set({ lanes: new Set() }, 'All') }, 'All'),
+        ...ordered.map(l => h('button', { class: `yt-chip${s.lanes.has(l) ? ' on' : ''}`, 'data-lane': l, onclick: () => toggle(l) },
+          l, h('small', {}, count(l)))));
       note.textContent = !s.intent ? '' : s.intent.error ?? (s.intent.ids ? `${rows.length} matches from subscription uploads still fresh` : 'Looking…');
       list.replaceChildren(...(freshView() ? rows.map(freshRow) : feed.filter(shown).map(feedRow)));
       more.hidden = freshView() || next === null;
     };
-    const set = patch => {
+    const set = (patch, focus) => {
       Object.assign(s, patch);
       render();
-      chips.querySelector(`.on:not(:first-child)`)?.scrollIntoView({ inline: 'nearest', block: 'nearest' });
+      if (focus) [...chips.children].find(c => c.dataset.lane === focus)?.scrollIntoView({ inline: 'nearest', block: 'nearest' });
       fill();
     };
 
