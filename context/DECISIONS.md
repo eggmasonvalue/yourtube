@@ -114,9 +114,11 @@ Format:
 - Context: the point is triage by reading, not by images or labels.
 - Decision: no thumbnails, avatar strips or header thumbnails; rows don't show their lane (it repeats the chip and
   wraps a line) or their shelf life. Music is hidden from Subscriptions. Chips show counts, overlap (a video appears
-  under every lane it fits), and an **Other** chip holds what no lane matched. Unclassified rows say "sorting…" and
-  appear under All only.
-- Tradeoff: the lane is visible only in Keep's toast and picker.
+  under every lane it fits), multi-select into one deduplicated list (selected chips float right after All; unselected
+  chips show net-new `+N` / `0` counts), and an **Other** chip holds what no lane matched. Unclassified rows say
+  "sorting…" and appear under All only.
+- Tradeoff: the lane is visible only in Keep's toast and picker. Rejected per-row colour-coded overlap pills: palettes
+  don't scale cleanly to ~10–12 lanes across themes, and multi-select removes duplicate scanning at the source.
 - Status: active
 
 ## 2026-11-28 — Keep saves to the machine's lane, never the chip's

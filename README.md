@@ -23,8 +23,8 @@ each choice is in [context/DECISIONS.md](context/DECISIONS.md).
 
 ## What it does
 
-- **Subscriptions, sorted.** Lane chips with counts, plus **Other** (no lane fits) and **Listen** (works as audio).
-  Music is hidden. Videos not classified yet say "sorting…".
+- **Subscriptions, sorted.** Multi-select lane chips with counts (and net-new `+N` overlap counts when filtering), plus
+  **Other** (no lane fits) and **Listen** (works as audio). Music is hidden. Videos not classified yet say "sorting…".
 - **Typed intent.** "Something light while I eat" filters every fresh subscription upload, not just the loaded rows.
 - **Keep** (the bookmark) saves a video to its lane's playlist and says where: "Saved to Markets & money · Change".
   If no lane fits, you pick. The picker also offers Watch Later, `Not <lane>` and `Remove from <lane>`.
