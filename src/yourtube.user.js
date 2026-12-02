@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YourTube
 // @namespace    yourtube
-// @version      0.4.5
+// @version      0.4.6
 // @description  Text-first YouTube: subscriptions sorted into lanes, Keep, typed intent, and Gemini "Ask" per video.
 // @author       eggmasonvalue
 // @license      MIT
@@ -569,6 +569,27 @@
     return { button, record, removeAll, laneOf, WL };
   })();
 
+  // ytm-app wipes its SSR children when it hydrates, which can evict a mounted .yt-own page on cold load.
+  const own = (() => {
+    let cur = null; // { root, onAttach }
+    const ensure = () => {
+      if (!cur || cur.root.isConnected) return;
+      const app = document.querySelector('ytm-app');
+      if (app) { app.append(cur.root); cur.onAttach?.(); }
+    };
+    const mount = (root, onAttach) => {
+      cur = { root, onAttach };
+      document.documentElement.classList.add('yt-own-on');
+      if (!root.isConnected) document.querySelector('ytm-app')?.append(root);
+    };
+    const unmount = root => {
+      if (cur?.root === root) cur = null;
+      root?.remove();
+      document.documentElement.classList.remove('yt-own-on');
+    };
+    return { mount, unmount, ensure };
+  })();
+
   // ── Subscriptions: our own list ─────────────────────────────────────────────
   // All is YouTube's own feed, paged as I scroll; rows the Worker hasn't classified are sent to it. Lane, listen, Other
   // and typed intent query the Worker's fresh set (every subscription upload that hasn't gone stale), so they're
@@ -686,14 +707,12 @@
     };
     const mount = () => {
       if (!root) build();
-      if (!root.isConnected) document.querySelector('ytm-app')?.append(root);
-      document.documentElement.classList.add('yt-own-on');
+      own.mount(root, fill);
       addEventListener('scroll', fill, { passive: true });
       Date.now() - loaded > 10 * 60e3 ? refresh() : fill();
     };
     const unmount = () => {
-      root?.remove();
-      document.documentElement.classList.remove('yt-own-on');
+      own.unmount(root);
       removeEventListener('scroll', fill);
     };
     return { mount, unmount, drop };
@@ -798,12 +817,11 @@
         items = JSON.parse(localStorage.getItem(`yourtube.lane.${id}`) ?? '[]');
       }
       root ??= h('div', { class: 'yt-own' });
-      document.querySelector('ytm-app')?.append(root);
-      document.documentElement.classList.add('yt-own-on');
+      own.mount(root, render);
       render();
       load();
     };
-    const unmount = () => { root?.remove(); document.documentElement.classList.remove('yt-own-on'); };
+    const unmount = () => own.unmount(root);
     return { mount, unmount, changed };
   })();
 
@@ -1041,7 +1059,7 @@
     for (const el of document.querySelectorAll(CARD_SEL)) el.data ? transform(el) : (waiting = true);
     if (waiting) setTimeout(schedule, 100); // YouTube may attach .data after inserting the node (card stays hidden meanwhile)
   };
-  const observer = new MutationObserver(schedule);
+  const observer = new MutationObserver(() => { own.ensure(); schedule(); });
   observer.observe(document.body, { childList: true, subtree: true });
   addEventListener('scroll', schedule, { passive: true }); // catches recycled cards whose .data changed in place
   cleanups.push(() => {
