@@ -4,6 +4,7 @@
 //   POST /classify {ids, wait?} → { id: derived outputs }; ids never seen are classified on the spot (wait: before replying)
 //   POST /feed             → { lanes, videos }: subscription uploads that haven't gone stale, newest first
 //   POST /intent {text, videos?}    → ids that fit a typed intent, from the fresh set or the videos given
+//   POST /related {lanes, listen?}  → unselected lanes ordered by companion likelihood for the current selection
 //   POST /correct {id, kind, lane, chose}  → records a correction from normal use
 //   cron, every 10 min     renew push subscriptions; retry videos the model couldn't answer
 // Answers are cached per video; lanes, shelf life and listen are derived on every read, so a logic change applies at once.
@@ -17,6 +18,7 @@ const LEASE = 10 * DAY;  // asked of the hub; it may grant less, and the verific
 const RENEWALS = 30;     // per cron run: 1,422 channels take ~8 h to subscribe, then renewals trickle
 const RETRIES = 12;      // videos re-asked per cron run
 const SHORT = 180;       // seconds: Shorts and clips are left out of the feed, so aren't asked unless the page asks
+const VIEWS_TTL = 2 * HOUR;
 
 const QS = questions(config);
 const SIGS = Object.fromEntries(Object.entries(QS).map(([id, q]) => [id, sig(q)]));
@@ -170,16 +172,97 @@ const intent = async (env, { text, videos }) => {
   return list.filter(v => answers[v.id] >= 0.5).map(v => v.id);
 };
 
+// View counts for the fresh set, cached in one D1 row (1 write per refresh) so lane views match All without burning quota.
+const fetchViews = async (env, ids) => {
+  const out = {}, chunks = [];
+  for (let i = 0; i < ids.length; i += 50) chunks.push(ids.slice(i, i + 50));
+  const pages = await Promise.all(chunks.map(c => yt(env, 'videos', { part: 'statistics', id: c.join(','), fields: 'items(id,statistics/viewCount)' })));
+  for (const r of pages) for (const v of r.items ?? []) if (v.statistics?.viewCount != null) out[v.id] = +v.statistics.viewCount;
+  return out;
+};
+const views = async (env, ids, ctx) => {
+  if (!ids.length) return {};
+  const row = await env.DB.prepare("SELECT value, at FROM cache WHERE key = 'views'").first();
+  const map = row ? JSON.parse(row.value) : {}, at = row?.at ?? 0;
+  const save = (v, t) => env.DB.prepare("INSERT INTO cache (key, value, at) VALUES ('views', ?1, ?2) ON CONFLICT (key) DO UPDATE SET value = ?1, at = ?2")
+    .bind(JSON.stringify(v), t).run();
+  if (Date.now() - at > VIEWS_TTL) {
+    const refresh = async () => { const m = await fetchViews(env, ids); if (Object.keys(m).length) await save(m, Date.now()); return m; };
+    if (!at) return refresh(); // first run: wait so the response already has counts
+    ctx.waitUntil(refresh());
+    return map;
+  }
+  const missing = ids.filter(id => !(id in map)).slice(0, 500);
+  if (missing.length) {
+    Object.assign(map, await fetchViews(env, missing));
+    await save(map, at);
+  }
+  return map;
+};
+
+// Companion-lane ranking for multi-select: asks the decision model which remaining lanes pair best with what's selected now.
+const laneDesc = l => {
+  const cues = config.lanes[l].map(t => config.topics[t]?.yes).filter(Boolean).join(' ');
+  return cues ? `${l} (${cues})` : l;
+};
+const LANE_SIG = sig(Object.fromEntries(Object.keys(config.lanes).map(l => [l, laneDesc(l)])));
+// Precomputed single-lane companion orders, cached per lane-config signature so the first tap is instant (0 ms).
+const relatedMap = async env => {
+  const all = Object.keys(config.lanes);
+  if (all.length <= 1) return {};
+  const row = await env.DB.prepare("SELECT value FROM cache WHERE key = 'related'").first();
+  const cached = row && JSON.parse(row.value);
+  if (cached?.sig === LANE_SIG) return cached.order;
+  const qs = {};
+  for (let i = 0; i < all.length; i++) for (let j = i + 1; j < all.length; j++) qs[`p${i}_${j}`] = {
+    ask: `Are "${all[i]}" and "${all[j]}" natural companion lanes to browse together in the same sitting?`,
+    yes: 'Close in subject matter, mood, or browsing intent.',
+    no: 'Unrelated subjects or a jarring shift in mood.',
+  };
+  const state = `A user is combining YouTube feed lanes in one sitting.\n${all.map(laneDesc).join('\n')}`;
+  const { answers } = await providers.gemini({ key: env.GEMINI_KEY, retries: 1 })(state, qs);
+  const score = (i, j) => answers[i < j ? `p${i}_${j}` : `p${j}_${i}`] ?? 0;
+  const order = Object.fromEntries(all.map((l, i) => [l, all.map((o, j) => [o, j]).filter(([, j]) => j !== i)
+    .sort((a, b) => score(i, b[1]) - score(i, a[1])).map(([o]) => o)]));
+  await env.DB.prepare("INSERT INTO cache (key, value, at) VALUES ('related', ?1, ?2) ON CONFLICT (key) DO UPDATE SET value = ?1, at = ?2")
+    .bind(JSON.stringify({ sig: LANE_SIG, order }), Date.now()).run();
+  return order;
+};
+const related = async (env, { lanes: picked = [], listen: audio = false }) => {
+  const selected = picked.filter(l => l in config.lanes);
+  const rest = Object.keys(config.lanes).filter(l => !selected.includes(l));
+  if (!selected.length || rest.length <= 1) return rest;
+  const qs = Object.fromEntries(rest.map((l, i) => [`l${i}`, {
+    ask: `Would someone browsing the selected lanes likely add "${laneDesc(l)}" to the same session?`,
+    yes: 'Close in subject matter, mood, or browsing intent — a natural companion lane to combine right now.',
+    no: 'An unrelated subject or a jarring shift in mood for this session.',
+  }]));
+  const state = `Currently browsing these YouTube feed lanes together: ${selected.map(laneDesc).join('; ')}.` +
+    (audio ? ' Looking for videos that work as audio (listening only).' : '');
+  const { answers } = await providers.gemini({ key: env.GEMINI_KEY, retries: 0 })(state, qs);
+  return rest.map((l, i) => [l, answers[`l${i}`] ?? 0]).sort((a, b) => b[1] - a[1]).map(([l]) => l);
+};
+
 // ── Routes ─────────────────────────────────────────────────────────────────────
 const routes = {
-  'POST /feed': async env => ({
-    lanes: Object.keys(config.lanes),
-    videos: (await fresh(env)).map(r => {
-      const { video, minutes } = JSON.parse(r.meta);
-      return { id: r.id, title: video.title, channel: video.channelName, channelId: r.channel, minutes, published: r.published, ...derive(r) };
-    }),
-  }),
+  'POST /feed': async (env, _, ctx) => {
+    const rows = await fresh(env);
+    const [counts, rel] = await Promise.all([
+      views(env, rows.map(r => r.id), ctx).catch(() => ({})),
+      relatedMap(env).catch(() => ({})),
+    ]);
+    return {
+      lanes: Object.keys(config.lanes),
+      related: rel,
+      videos: rows.map(r => {
+        const { video, minutes } = JSON.parse(r.meta);
+        return { id: r.id, title: video.title, channel: video.channelName, channelId: r.channel, minutes, published: r.published,
+          ...(counts[r.id] != null && { views: counts[r.id] }), ...derive(r) };
+      }),
+    };
+  },
   'POST /intent': intent,
+  'POST /related': related,
   'POST /correct': async (env, { id, kind, lane = null, chose = null }) => {
     await env.DB.prepare('INSERT INTO corrections (video, at, kind, lane, chose) VALUES (?, ?, ?, ?, ?)').bind(id, Date.now(), kind, lane, chose).run();
     return { ok: true };

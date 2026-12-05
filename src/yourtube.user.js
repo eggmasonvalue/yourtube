@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YourTube
 // @namespace    yourtube
-// @version      0.4.6
+// @version      0.4.7
 // @description  Text-first YouTube: subscriptions sorted into lanes, Keep, typed intent, and Gemini "Ask" per video.
 // @author       eggmasonvalue
 // @license      MIT
@@ -357,8 +357,15 @@
       (lastUser ?? body.firstElementChild)?.scrollIntoView({ block: 'start', behavior: 'smooth' });
     };
 
-    const chipsIn = o => findAll(o, c => typeof c.continuation === 'string' && text(c.text))
-      .map(c => ({ label: text(c.text), continuation: c.continuation }))
+    // Initial PAyouchat cards use suggestedPromptViewModel; get_panel follow-ups still use flat { text, continuation }.
+    const chipsIn = o => [
+      ...findAll(o, x => x.suggestedPromptViewModel).map(x => {
+        const p = x.suggestedPromptViewModel;
+        return { label: text(p.text), continuation: nextToken(p) };
+      }),
+      ...findAll(o, c => typeof c.continuation === 'string' && text(c.text))
+        .map(c => ({ label: text(c.text), continuation: c.continuation })),
+    ].filter(c => c.label && c.continuation)
       .filter((c, i, all) => all.findIndex(x => x.label === c.label) === i);
     const composerToken = o => findAll(o, x => x.chatInputViewModel)[0]
       ?.chatInputViewModel.sendUserQueryCommand?.innertubeCommand?.continuationCommand?.token;
@@ -595,13 +602,16 @@
   // and typed intent query the Worker's fresh set (every subscription upload that hasn't gone stale), so they're
   // complete and instant. Music is hidden.
   const subs = (() => {
-    const s = { lanes: new Set(), listen: false, intent: null }; // empty lanes = All; intent: { text, ids?: Set, error? }
-    const info = new Map(), progress = new Map();                // video id → derived outputs; → watch progress seen in the feed
+    const compact = new Intl.NumberFormat('en', { notation: 'compact' });
+    const viewsText = n => n == null ? '' : `${compact.format(n)} view${n === 1 ? '' : 's'}`;
+    const s = { lanes: new Set(), listen: false, intent: null, order: null }; // empty lanes = All; order: ranked companion lanes
+    const info = new Map(), progress = new Map(), views = new Map(), ranks = new Map();
     let root, chips, note, list, more;
-    let feed = [], next, busy = false, fresh = { lanes: [], videos: [] }, loaded = 0, polling;
+    let feed = [], next, busy = false, fresh = { lanes: [], videos: [] }, loaded = 0, polling, rankSeq = 0;
 
     const freshRow = v => row({ id: v.id, title: v.title, channel: v.channel, channelUrl: `/channel/${v.channelId}/videos`,
-      url: `/watch?v=${v.id}`, meta: [v.minutes && (v.minutes < 60 ? `${v.minutes} min` : `${Math.floor(v.minutes / 60)} h ${v.minutes % 60} min`), ago(v.published)].filter(Boolean), progress: progress.get(v.id) ?? 0 },
+      url: `/watch?v=${v.id}`, meta: [v.minutes && (v.minutes < 60 ? `${v.minutes} min` : `${Math.floor(v.minutes / 60)} h ${v.minutes % 60} min`),
+        views.get(v.id) ?? viewsText(v.views), ago(v.published)].filter(Boolean), progress: progress.get(v.id) ?? 0 },
     keep.button(v, () => v));
     const feedRow = v => row({ ...v, sorting: !info.get(v.id) || info.get(v.id).pending }, keep.button(v, () => info.get(v.id)));
 
@@ -611,16 +621,36 @@
     const pool = () => s.intent && !s.intent.ids ? []
       : fresh.videos.filter(v => (!s.listen || v.listen) && (!s.intent?.ids || s.intent.ids.has(v.id)));
 
+    const rank = () => {
+      const seq = ++rankSeq;
+      const picked = [...s.lanes].filter(l => fresh.lanes.includes(l));
+      if (!picked.length) return void (s.order = null);
+      const key = `${[...picked].sort().join('\0')}|${s.listen ? 1 : 0}`;
+      if (ranks.has(key)) return void (s.order = ranks.get(key));
+      worker('/related', { lanes: picked, listen: s.listen }).then(order => {
+        ranks.set(key, order);
+        if (seq === rankSeq) { s.order = order; render(); }
+      }).catch(() => {});
+    };
+
     const render = () => {
       const p = pool(), multi = s.lanes.size > 0;
       const rows = multi ? p.filter(v => [...s.lanes].some(l => inLane(v, l))) : p;
       const covered = multi ? new Set(rows.map(v => v.id)) : null;
       const all = [...fresh.lanes, 'Other'];
-      // Active lanes float right after All so multi-selected filters stay in reach; unselected lanes show net-new counts.
-      const ordered = [...[...s.lanes].filter(l => all.includes(l)), ...all.filter(l => !s.lanes.has(l))];
+      const net = l => p.filter(v => !covered.has(v.id) && inLane(v, l)).length;
+      const base = s.order ? [...s.order, ...fresh.lanes.filter(l => !s.order.includes(l)), 'Other'] : all;
+      const rest = base.filter(l => !s.lanes.has(l));
+      // Active lanes float right after All; remaining lanes reorder by companion likelihood, with +0 and Other at the end.
+      const ordered = multi
+        ? [...[...s.lanes].filter(l => all.includes(l)),
+          ...rest.filter(l => l !== 'Other' && net(l) > 0),
+          ...rest.filter(l => l !== 'Other' && net(l) === 0),
+          ...rest.filter(l => l === 'Other')]
+        : all;
       const count = l => {
         if (!multi || s.lanes.has(l)) return String(p.filter(v => inLane(v, l)).length);
-        const n = p.filter(v => !covered.has(v.id) && inLane(v, l)).length;
+        const n = net(l);
         return n ? `+${n}` : '0';
       };
       const toggle = l => {
@@ -639,6 +669,7 @@
     };
     const set = (patch, focus) => {
       Object.assign(s, patch);
+      if ('lanes' in patch || 'listen' in patch) rank();
       render();
       if (focus) [...chips.children].find(c => c.dataset.lane === focus)?.scrollIntoView({ inline: 'nearest', block: 'nearest' });
       fill();
@@ -656,7 +687,7 @@
         next = nextToken(r) ?? null;
         const items = findAll(r, o => o.videoWithContextRenderer)
           .map(o => toItem('YTM-VIDEO-WITH-CONTEXT-RENDERER', o.videoWithContextRenderer)).filter(Boolean);
-        for (const v of items) progress.set(v.id, v.progress);
+        for (const v of items) { progress.set(v.id, v.progress); if (v.rest?.[0]) views.set(v.id, v.rest[0]); }
         await classify(items.map(v => v.id));
         feed.push(...items);
         if (!freshView()) list.append(...items.filter(shown).map(feedRow));
@@ -691,7 +722,11 @@
       loaded = Date.now();
       feed = [];
       next = undefined;
-      const f = worker('/feed').then(r => { fresh = r; localStorage.setItem('yourtube.lanes', JSON.stringify(r.lanes)); }).catch(() => {});
+      const f = worker('/feed').then(r => {
+        fresh = r;
+        for (const [l, o] of Object.entries(r.related ?? {})) ranks.set(`${l}|0`, o);
+        localStorage.setItem('yourtube.lanes', JSON.stringify(r.lanes));
+      }).catch(() => {});
       render();
       load();
       await f;

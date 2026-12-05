@@ -10,6 +10,14 @@ Premium (no ads, Jump Ahead) keeps working.
 
 It is personal software: built for one person's routine, shared as-is.
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/demo-dark.png">
+  <source media="(prefers-color-scheme: light)" srcset="docs/demo-light.png">
+  <img
+    alt="YourTube surfaces: Subscriptions sorted into lanes, a lane playlist with stale review, and the Ask Gemini sheet"
+    src="docs/demo-light.png">
+</picture>
+
 ## Why
 
 - **Triage is slow and hostile.** Two videos per screen, each behind a thumbnail engineered to be clicked.
