@@ -10,7 +10,7 @@ worker/                Cloudflare Worker + D1: classification, the fresh set, ty
   index.mjs            routes (listed in its header comment), WebSub, cron, D1 queries, derive()
   classify.mjs         questions and the logic that turns answers into lanes, shelf life, listen, Keep's lane
   decide.mjs           decision-model adapters (Gemini Decision, Clef): one call shape
-  schema.sql           D1 tables: channels, videos, corrections
+  schema.sql           D1 tables: channels, videos, corrections, cache
   wrangler.jsonc       bindings, cron, ORIGIN; secrets listed in its comment
 tools/                 dev tools that drive the phone's browser over CDP
   cdp.mjs              evaluate JS in the phone tab (CLI, or import { cdp, evaluate })
@@ -19,6 +19,7 @@ tools/                 dev tools that drive the phone's browser over CDP
   migrate.mjs          migrate playlists into lanes: read → classify → plan → apply
 personal/              private repo (yourtube-personal), gitignored: topics.mjs (topics, lanes, unless), analysis
 scratch/               gitignored: captures, migration state, keys, throwaway probes
+docs/                  README illustrative demo images (light and dark)
 context/               these docs
 ```
 
@@ -48,7 +49,7 @@ flowchart LR
   HUB[WebSub hub]
 
   UI -- browse, edit_playlist, playlist/create, Ask --> IT
-  UI -- "Bearer token: /channels /classify /feed /intent /correct" --> W
+  UI -- "Bearer token: /channels /classify /feed /intent /related /correct" --> W
   HUB -- upload notification /hub --> W
   W -- subscribe / renew --> HUB
   W -- videos.list, channels.list --> API
@@ -77,3 +78,5 @@ flowchart LR
 - `channels`: subscribed channels and their WebSub leases.
 - `videos`: per-video metadata (`meta`), model answers (`answers`), the question-set signature (`sig`), the ask queue.
 - `corrections`: `change`, `not`, `stale` from normal use.
+- `cache`: lightweight key/value blobs with timestamps (`views`: fresh-set view counts; `related`: precomputed
+  single-lane companion orders keyed by lane-config signature).

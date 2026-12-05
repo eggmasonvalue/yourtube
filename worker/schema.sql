@@ -31,3 +31,10 @@ CREATE TABLE IF NOT EXISTS corrections (
   chose TEXT                       -- my lane, for 'change'
 );
 CREATE INDEX IF NOT EXISTS corrections_video ON corrections (video);
+
+-- Lightweight key/value cache (e.g. fresh-set view counts as one row, keeping D1 writes negligible).
+CREATE TABLE IF NOT EXISTS cache (
+  key TEXT PRIMARY KEY,
+  value TEXT NOT NULL,
+  at INTEGER NOT NULL
+);
