@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YourTube
 // @namespace    yourtube
-// @version      0.4.7
+// @version      0.4.8
 // @description  Text-first YouTube: subscriptions sorted into lanes, Keep, typed intent, and Gemini "Ask" per video.
 // @author       eggmasonvalue
 // @license      MIT
@@ -345,14 +345,15 @@
     const shimmer = () => h('div', { class: 'yt-shimmer' }, ...[92, 100, 76, 88, 54].map(w => h('i', { style: `width:${w}%` })));
 
     const render = () => {
-      const s = sessions.get(current.id);
+      if (!current) return;
+      const id = current.id, s = sessions.get(id);
       body.replaceChildren(...s.log.map(m => m.role === 'user'
         ? h('div', { class: 'yt-user' }, m.text)
-        : h('div', { class: `yt-bot${m.error ? ' yt-err' : ''}` }, ...markdown(m.text, current.id))));
+        : h('div', { class: `yt-bot${m.error ? ' yt-err' : ''}` }, ...markdown(m.text, id))));
       if (s.pending) body.append(shimmer());
       else if (s.log.some(m => m.role === 'bot' && !m.error)) body.append(h('div', { class: 'yt-disclaimer' }, 'AI can make mistakes, so double-check it.'));
       chipsBox.replaceChildren(...(s.pending ? [] : s.chips).map(c =>
-        h('button', { class: 'yt-chip', onclick: () => send(c.continuation, c.label) }, icon(ICONS.spark, 'yt-gemini'), c.label)));
+        h('button', { class: 'yt-chip', onclick: () => send(id, c.continuation, c.label) }, icon(ICONS.spark, 'yt-gemini'), c.label)));
       const lastUser = [...body.querySelectorAll('.yt-user')].at(-1);
       (lastUser ?? body.firstElementChild)?.scrollIntoView({ block: 'start', behavior: 'smooth' });
     };
@@ -370,12 +371,12 @@
     const composerToken = o => findAll(o, x => x.chatInputViewModel)[0]
       ?.chatInputViewModel.sendUserQueryCommand?.innertubeCommand?.continuationCommand?.token;
 
-    const send = async (continuation, label, typed = false) => {
-      const id = current.id, s = sessions.get(id);
+    const send = async (id, continuation, label, typed = false) => {
+      const s = sessions.get(id);
       const clientMessageId = `youchat-${Date.now()}`;
       s.log.push({ role: 'user', text: label });
       s.pending = true;
-      render();
+      if (current?.id === id) render();
       try {
         const res = await innertube('get_panel', {
           continuation,
@@ -401,7 +402,7 @@
     const start = async v => {
       const s = { log: [], chips: [], pending: true };
       sessions.set(v.id, s);
-      render();
+      if (current?.id === v.id) render();
       try {
         const next = await innertube('next', { videoId: v.id });
         const panel = findAll(next, o => o.panelIdentifier === 'PAyouchat' && o.content)[0];
@@ -409,12 +410,12 @@
         s.chips = chipsIn(panel);
         s.composer = composerToken(panel);
         const summarize = s.chips.find(c => /summar/i.test(c.label));
-        if (summarize) return send(summarize.continuation, summarize.label);
+        if (summarize) return send(v.id, summarize.continuation, summarize.label);
       } catch (e) {
         s.log.push({ role: 'bot', text: `Failed: ${e.message}`, error: true });
       }
       s.pending = false;
-      render();
+      if (current?.id === v.id) render();
     };
 
     // Vivaldi overlays the keyboard on the layout viewport; pin the sheet to the *visual* viewport instead.
@@ -440,7 +441,7 @@
         if (!s.composer) return s.log.push({ role: 'bot', text: 'Follow-up input unavailable for this video.', error: true }), render();
         input.value = '';
         input.style.height = '';
-        send(s.composer, q, true);
+        send(v.id, s.composer, q, true);
       };
       wrap = h('div', { class: 'yt-sheet-wrap', onclick: e => e.target === wrap && close() },
         h('div', { class: 'yt-sheet' },
@@ -511,21 +512,28 @@
     };
     const machine = id => worker('/classify', { ids: [id], wait: true }).then(r => r[id]).catch(() => null);
 
-    // Move a video between lists; from or to may be null (keep, remove). Choosing a lane other than the machine's is a correction.
+    // Move a video between lists; from or to may be null (keep, remove). Add before removing so a failed add never loses the video.
     const move = async (v, d, from, to) => {
       if (from === to) return;
       mark(v.id, to);
+      let added = false;
       try {
+        if (to) { await edit(to, [v.id], true); added = true; }
         if (from) await edit(from, [v.id], false);
-        if (to) await edit(to, [v.id], true);
-      } catch (e) { mark(v.id, from); return toast(`Couldn't save: ${e.message}`); }
+      } catch (e) {
+        mark(v.id, added ? to : from);
+        return toast(added ? `Saved to ${to}, but couldn't remove from ${from}: ${e.message}` : `Couldn't save: ${e.message}`);
+      }
       if (d && to && to !== WL && to !== d.keep) worker('/correct', { id: v.id, kind: 'change', lane: d?.keep ?? null, chose: to }).catch(() => {});
       toast(to ? `Saved to ${to}` : `Removed from ${from}`, to && ['Change', () => picker(v, d)]);
     };
     const not = (v, d, cur) => {
-      worker('/correct', { id: v.id, kind: 'not', lane: d.keep }).catch(() => {});
-      subs.drop(v.id, d.keep);
-      cur === d.keep ? move(v, d, cur, null) : toast(`Noted: not ${d.keep}`);
+      const lane = d.keep;
+      worker('/correct', { id: v.id, kind: 'not', lane }).catch(() => {});
+      if (d.lanes) { d.lanes = d.lanes.filter(l => l !== lane); d.unmatched = !d.lanes.length; }
+      d.keep = d.lanes?.length === 1 ? d.lanes[0] : null;
+      subs.drop(v.id, lane);
+      cur === lane ? move(v, d, cur, null) : toast(`Noted: not ${lane}`);
     };
 
     const picker = (v, d) => {
@@ -713,7 +721,11 @@
     // "Not <lane>": the video leaves that lane at once.
     const drop = (id, lane) => {
       for (const d of [info.get(id), fresh.videos.find(v => v.id === id)]) {
-        if (d?.lanes) { d.lanes = d.lanes.filter(l => l !== lane); d.unmatched = !d.lanes.length; }
+        if (d?.lanes) {
+          d.lanes = d.lanes.filter(l => l !== lane);
+          d.unmatched = !d.lanes.length;
+          if (d.keep === lane) d.keep = d.lanes.length === 1 ? d.lanes[0] : null;
+        }
       }
       if (root?.isConnected) render();
     };
@@ -766,7 +778,7 @@
       'Length': (a, b) => a.secs - b.secs,
     };
     const s = { listen: false, shelf: null, sort: 'Soonest stale', menu: false, intent: null }; // intent: Watch Later only, as on Subscriptions
-    let root, box, id, lane, plain, items = [], loading = false; // items: { v, d, pos, secs }; plain: Watch Later, YouTube's order, untouched by the machine
+    let root, box, id, lane, plain, items = [], loading = false, loadSeq = 0; // items: { v, d, pos, secs }; plain: Watch Later, YouTube's order, untouched by the machine
     const save = () => localStorage.setItem(`yourtube.lane.${id}`, JSON.stringify(items));
 
     const render = () => {
@@ -816,21 +828,26 @@
     };
 
     const load = async () => {
-      const at = id, vs = [], first = !items.length; // first visit: stream rows in as pages arrive
+      const seq = ++loadSeq, at = id, title = lane, isPlain = plain, vs = [], first = !items.length; // first visit: stream rows in as pages arrive
+      const cached = Object.fromEntries(items.filter(x => x.d).map(x => [x.v.id, x.d]));
       const entries = (info = {}) => vs.map((v, pos) => ({ v, d: info[v.id], pos, secs: isDuration(v.length) ? seconds(v.length) : 0 }));
       loading = true;
       try {
         for (let r = await innertube('browse', { browseId: `VL${at}` }), k; ; r = await innertube('browse', { continuation: k })) {
           vs.push(...findAll(r, o => o.playlistVideoRenderer).map(o => toItem('YTM-PLAYLIST-VIDEO-RENDERER', o.playlistVideoRenderer)).filter(Boolean));
-          if (first && at === id) { items = entries(); render(); }
+          if (first && seq === loadSeq) { items = entries(); render(); }
           if (!(k = nextToken(r))) break;
         }
-        const info = plain ? {} : await worker('/classify', { ids: vs.map(v => v.id) }).catch(() => ({}));
-        if (at !== id) return;
+        const info = isPlain || !vs.length ? {} : await worker('/classify', { ids: vs.map(v => v.id) }).catch(() => cached);
+        if (seq !== loadSeq) return;
         items = entries(info);
-        keep.record(vs.map(v => v.id), lane);
+        keep.record(vs.map(v => v.id), title);
         save();
-      } catch (e) { toast(`Couldn't load ${lane}: ${e.message}`); }
+      } catch (e) {
+        if (seq !== loadSeq) return;
+        toast(`Couldn't load ${title}: ${e.message}`);
+      }
+      if (seq !== loadSeq) return;
       loading = false;
       render();
     };
@@ -856,7 +873,7 @@
       render();
       load();
     };
-    const unmount = () => own.unmount(root);
+    const unmount = () => { loadSeq++; loading = false; own.unmount(root); };
     return { mount, unmount, changed };
   })();
 

@@ -67,13 +67,14 @@ const ask = async (env, list) => {
   const writes = await Promise.all(results.map(async row => {
     const asked = JSON.parse(row.asked), { video, channel } = JSON.parse(row.meta);
     const missing = Object.fromEntries(Object.entries(QS).filter(([id]) => asked[id] !== SIGS[id]));
+    if (!Object.keys(missing).length) return env.DB.prepare('UPDATE videos SET sig = ?2, ask = NULL WHERE id = ?1').bind(row.id, SET);
     try {
       const { answers } = await decide(state(video, channel), missing);
       return env.DB.prepare('UPDATE videos SET answers = json_patch(answers, ?2), asked = json_patch(asked, ?3), sig = ?4, ask = NULL WHERE id = ?1')
         .bind(row.id, JSON.stringify(answers), JSON.stringify(SIGS), SET);
     } catch (e) {
       console.log('ask', row.id, e.message.slice(0, 200));
-      if (/^4(?!29)/.test(e.message)) return env.DB.prepare('UPDATE videos SET ask = NULL WHERE id = ?').bind(row.id); // rejected: don't retry
+      if (/^4(?!29)/.test(e.message)) return env.DB.prepare('UPDATE videos SET ask = 0 WHERE id = ?').bind(row.id); // rejected: don't retry
     }
   }));
   const done = writes.filter(Boolean);
@@ -97,7 +98,7 @@ const derive = row => {
     lanes: fit, keep: keepTarget(a, config, not), shelf: shelf === Infinity ? null : shelf, published: row.published,
     listen: listen(a, JSON.parse(row.meta)), unmatched: !fit.length,
     ...(row.spared && { spared: true }),
-    ...(row.sig !== SET && { pending: true }), // some questions are new since it was asked
+    ...(row.sig !== SET && row.ask !== 0 && { pending: true }), // some questions are new since it was asked
   };
 };
 
@@ -177,7 +178,11 @@ const fetchViews = async (env, ids) => {
   const out = {}, chunks = [];
   for (let i = 0; i < ids.length; i += 50) chunks.push(ids.slice(i, i + 50));
   const pages = await Promise.all(chunks.map(c => yt(env, 'videos', { part: 'statistics', id: c.join(','), fields: 'items(id,statistics/viewCount)' })));
-  for (const r of pages) for (const v of r.items ?? []) if (v.statistics?.viewCount != null) out[v.id] = +v.statistics.viewCount;
+  pages.forEach((r, i) => {
+    if (r.error) return;
+    for (const id of chunks[i]) out[id] = null; // remember fetched IDs without a viewCount until TTL
+    for (const v of r.items ?? []) if (v.statistics?.viewCount != null) out[v.id] = +v.statistics.viewCount;
+  });
   return out;
 };
 const views = async (env, ids, ctx) => {
@@ -194,8 +199,11 @@ const views = async (env, ids, ctx) => {
   }
   const missing = ids.filter(id => !(id in map)).slice(0, 500);
   if (missing.length) {
-    Object.assign(map, await fetchViews(env, missing));
-    await save(map, at);
+    const fetched = await fetchViews(env, missing);
+    if (Object.keys(fetched).length) {
+      Object.assign(map, fetched);
+      await save(map, at);
+    }
   }
   return map;
 };
@@ -272,7 +280,7 @@ const routes = {
     const read = () => db.prepare(`SELECT v.id, v.published, v.meta, v.category, v.answers, v.sig, v.ask, ${MINE} FROM videos v WHERE v.id ${IN}`).bind(set).all();
     await db.batch([
       db.prepare(`INSERT OR IGNORE INTO videos (id, ask) SELECT value, 2 FROM json_each(?1)`).bind(set),
-      db.prepare(`UPDATE videos SET ask = 2 WHERE id ${IN} AND sig IS NOT ?2 AND meta IS NOT '{}' AND category IS NOT 10`).bind(set, SET),
+      db.prepare(`UPDATE videos SET ask = 2 WHERE id ${IN} AND sig IS NOT ?2 AND meta IS NOT '{}' AND category IS NOT 10 AND ask IS NOT 0`).bind(set, SET),
     ]);
     let { results } = await read();
     const todo = results.filter(r => r.ask).map(r => r.id).slice(0, 20); // the rest wait for the cron

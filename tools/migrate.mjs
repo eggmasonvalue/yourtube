@@ -15,9 +15,14 @@ const TOKEN = fs.readFileSync('worker/.dev.vars', 'utf8').match(/^TOKEN=(.*)$/m)
 const load = f => JSON.parse(fs.readFileSync(`${DIR}/${f}.json`, 'utf8'));
 const store = (f, x) => (fs.mkdirSync(DIR, { recursive: true }), fs.writeFileSync(`${DIR}/${f}.json`, JSON.stringify(x)));
 const wait = ms => new Promise(r => setTimeout(r, Math.max(0, ms)));
-const worker = (path, body) => fetch(WORKER + path, {
-  method: 'POST', headers: { authorization: `Bearer ${TOKEN}`, 'content-type': 'application/json' }, body: JSON.stringify(body),
-}).then(r => r.json());
+const worker = async (path, body) => {
+  const res = await fetch(WORKER + path, {
+    method: 'POST', headers: { authorization: `Bearer ${TOKEN}`, 'content-type': 'application/json' }, body: JSON.stringify(body),
+  });
+  const json = await res.json();
+  if (!res.ok) throw new Error(json.error ?? `HTTP ${res.status}`);
+  return json;
+};
 
 // ── YouTube, through the phone's signed-in session ─────────────────────────────
 const PAGE_IT = async (endpoint, body) => {
