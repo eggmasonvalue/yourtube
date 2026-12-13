@@ -17,7 +17,7 @@ CREATE TABLE IF NOT EXISTS videos (
   answers TEXT NOT NULL DEFAULT '{}', -- question id → P(yes)
   asked TEXT NOT NULL DEFAULT '{}',   -- question id → signature of the text it was asked with
   sig TEXT,                        -- signature of the whole question set when last asked
-  ask INTEGER                      -- to ask: 2 = requested by the page, 1 = new upload; null = nothing to ask
+  ask INTEGER                      -- to ask: 2 = requested by the page, 1 = new upload, 0 = rejected; null = nothing to ask
 );
 CREATE INDEX IF NOT EXISTS videos_ask ON videos (ask DESC, published DESC) WHERE ask;
 CREATE INDEX IF NOT EXISTS videos_published ON videos (published DESC) WHERE sig IS NOT NULL;
