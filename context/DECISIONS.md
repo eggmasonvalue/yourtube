@@ -65,11 +65,12 @@ Format:
   Not asked: format, quality or bait, "worth my time" (my call), mental effort (typed intent covers it).
 - Status: active
 
-## 2026-11-20 — Gemini Decision 1 is the default model; providers stay swappable
+## 2026-11-20 — Gemini Decision 2 is the default model; providers stay swappable
 
 - Context: several models share the System One request shape (a `state` plus typed questions).
-- Decision: Gemini Decision 1 by default (`worker/decide.mjs` adapts each provider). On 25 reviewed videos it was
-  fully right on 22 against Clef's 9, and less often unsure (6% of answers between 0.3 and 0.7 against 10–11%).
+- Decision: Gemini Decision 2 by default (`worker/decide.mjs` adapts each provider; migrated from Gemini Decision 1
+  on 2026-12-21). On 25 reviewed videos, Gemini Decision 1 was fully right on 22 against Clef's 9, and less often
+  unsure (6% of answers between 0.3 and 0.7 against 10–11%).
 - Tradeoff: the free tier allows 50k tokens a minute, so bulk jobs are throttled to ~15 videos a minute. Clef
   (Workers AI binding, no extra key, 64 questions per request) stays a drop-in alternative. On-device Gemini Nano is
   unreachable from a web page.

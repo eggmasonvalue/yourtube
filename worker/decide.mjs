@@ -27,7 +27,7 @@ export const providers = {
   // Gemini Decisions API (v1beta): up to 1,000 questions per request.
   gemini: ({ key, retries }) => async (state, questions) => {
     const r = await post('https://generativelanguage.googleapis.com/v1beta/decisions', { 'x-goog-api-key': key },
-      { model: 'gemini-decision-1', input: state, questions: toNoul(questions, ['true_description', 'false_description']) }, retries);
+      { model: 'gemini-decision-2', input: state, questions: toNoul(questions, ['true_description', 'false_description']) }, retries);
     return { answers: Object.fromEntries(Object.entries(r.answers).map(([k, a]) => [k, a.noul])), tokens: r.usage?.total_input_tokens ?? r.usage?.input_tokens, raw: r.usage };
   },
   // Cloudflare Workers AI, System One format: up to 64 questions per request.
