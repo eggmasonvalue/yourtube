@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YourTube
 // @namespace    yourtube
-// @version      0.4.8
+// @version      0.4.9
 // @description  Text-first YouTube: subscriptions sorted into lanes, Keep, typed intent, and Gemini "Ask" per video.
 // @author       eggmasonvalue
 // @license      MIT
@@ -100,9 +100,9 @@
   const nextToken = r => findAll(r, o => o.continuationCommand?.token)[0]?.continuationCommand.token
     ?? findAll(r, o => o.nextContinuationData)[0]?.nextContinuationData.continuation;
 
-  // The Worker: classification, the fresh set, typed intent, corrections. Its token is set once on the device
-  // (localStorage 'yourtube.token'), never in this public script; without it, the script works as before.
-  const WORKER = 'https://yourtube.eggmasonvalue.workers.dev';
+  // The Worker: classification, the fresh set, typed intent, corrections. Its token (and optional custom URL)
+  // are set once on the device in localStorage, never in this public script; without a token, the script works as before.
+  const WORKER = (localStorage.getItem('yourtube.worker') || 'https://yourtube.eggmasonvalue.workers.dev').replace(/\/$/, '');
   const TOKEN = localStorage.getItem('yourtube.token');
   const worker = async (path, body = {}, method = 'POST') => {
     const res = await fetch(WORKER + path, { method, headers: { authorization: `Bearer ${TOKEN}` }, body: JSON.stringify(body) });

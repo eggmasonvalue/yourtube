@@ -67,6 +67,7 @@ flowchart LR
 | Key | Holds |
 | --- | --- |
 | `yourtube.token` | the Worker token (set by hand once per device; never in the script) |
+| `yourtube.worker` | optional custom Worker URL for self-hosters (defaults to the owner's Worker) |
 | `yourtube.lanes` | lane names, from `/feed` |
 | `yourtube.lists` | playlist title → id cache |
 | `yourtube.kept` | video id → the list it was kept in |
