@@ -72,25 +72,55 @@ Ask needs an account where YouTube's Ask feature is available (look for ✦ Ask 
 
 ## The Worker (lanes, Keep, typed intent)
 
-Bring your own topics and lanes: `personal/topics.mjs` exports `topics`, `lanes` and `unless` (not in this repo).
-Point `ORIGIN` in `worker/wrangler.jsonc` and `WORKER` in the userscript at your Worker's URL.
+To run your own Worker, you don't need to fork or edit the userscript—install it from `main` above, then deploy your
+own Worker and point your device at it.
 
-```sh
-cd worker
-npx wrangler@4 login
-npx wrangler@4 d1 create yourtube                  # put the id in wrangler.jsonc
-npx wrangler@4 d1 execute yourtube --remote --file schema.sql
-npx wrangler@4 secret put YT_KEY                   # YouTube Data API key
-npx wrangler@4 secret put GEMINI_KEY               # Gemini API key (Decisions API)
-npx wrangler@4 secret put TOKEN                    # any random string; each device sends it
-npx wrangler@4 deploy
-```
+1. **Define your topics and lanes** in `personal/topics.mjs` (gitignored; not in this repo). Each topic is a yes/no
+   question `{ ask, yes, no }` for the decision model; `lanes` maps each lane/playlist name to its topic keys; optional
+   `unless` suppresses a topic when another fires:
 
-Then give each device the token once, in the browser's console on `m.youtube.com` (or with `tools/cdp.mjs`):
+   ```js
+   export const topics = {
+     cooking: {
+       ask: 'Is it about cooking, recipes or food technique?',
+       yes: 'A recipe, cooking technique, kitchen gear or restaurant review.',
+       no: 'Not about cooking or food.',
+     },
+     science: {
+       ask: 'Is it about science or engineering?',
+       yes: 'Physics, biology, math, space or how things are engineered.',
+       no: 'Not about science or engineering.',
+     },
+   };
 
-```js
-localStorage.setItem('yourtube.token', '<TOKEN>')
-```
+   export const lanes = {
+     Cooking: ['cooking'],
+     Science: ['science'],
+   };
+
+   export const unless = {};
+   ```
+
+2. **Deploy to Cloudflare** (free tier). After `d1 create`, put your `database_id` and your Worker's `ORIGIN` URL into
+   `worker/wrangler.jsonc`:
+
+   ```sh
+   cd worker
+   npx wrangler@4 login
+   npx wrangler@4 d1 create yourtube                  # put the id and your ORIGIN in wrangler.jsonc
+   npx wrangler@4 d1 execute yourtube --remote --file schema.sql
+   npx wrangler@4 secret put YT_KEY                   # YouTube Data API v3 key
+   npx wrangler@4 secret put GEMINI_KEY               # Gemini API key (Decisions API)
+   npx wrangler@4 secret put TOKEN                    # any random string; each device sends it
+   npx wrangler@4 deploy
+   ```
+
+3. **Connect each device** once, in the browser's console on `m.youtube.com` (or with `tools/cdp.mjs`):
+
+   ```js
+   localStorage.setItem('yourtube.worker', 'https://<your-worker>.workers.dev')
+   localStorage.setItem('yourtube.token', '<TOKEN>')
+   ```
 
 Local run: `npx wrangler@4 dev --test-scheduled` with secrets in `worker/.dev.vars`; trigger the cron at
 `/__scheduled`.
